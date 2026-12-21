@@ -1,0 +1,3680 @@
+
+C:\xampp\htdocs\Student-Management-System>(
+echo. 
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Controller.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Controller.php"  
+ echo.
+) 
+
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Controller.php
+============================================================
+<?php
+
+namespace App\Http\Controllers;
+
+abstract class Controller
+{
+    //
+}
+
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AjaxController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AjaxController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AjaxController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Section;
+use App\Models\Student;
+use App\Models\Attendance;
+use App\Models\Mark;
+use App\Models\Exam;
+use App\Models\Subject;
+use Illuminate\Http\Request;
+
+class AjaxController extends Controller {
+    // Get sections by class
+    public function getSections($classId) {
+        $sections = Section::where('class_id', $classId)
+            ->select('id', 'name')
+            ->get();
+
+        return response()->json($sections);
+    }
+
+    // Get students for attendance marking
+    public function getStudentsForAttendance(Request $request) {
+        $students = Student::with('user')
+            ->where('class_id', $request->class_id)
+            ->where('section_id', $request->section_id)
+            ->where('status', 'active')
+            ->get();
+
+        // Get existing attendance for this date
+        $existing = Attendance::where('date', $request->date)
+            ->where('class_id', $request->class_id)
+            ->where('section_id', $request->section_id)
+            ->pluck('status', 'student_id');
+
+        $data = $students->map(function($student) use ($existing) {
+            return [
+                'id'                => $student->id,
+                'name'              => $student->user->name,
+                'roll_number'       => $student->roll_number,
+                'photo'             => $student->user->photo_url,
+                'attendance_status' => $existing->get($student->id, 'present'),
+            ];
+        });
+
+        return response()->json(['students' => $data]);
+    }
+
+    // Get students for marks entry
+    public function getStudentsForMarks(Request $request) {
+        $students = Student::with(['user', 'marks' => function($q) use ($request) {
+            $q->where('exam_id', $request->exam_id)
+              ->where('subject_id', $request->subject_id);
+        }])
+        ->where('class_id', $request->class_id)
+        ->where('status', 'active')
+        ->get();
+
+        $exam    = Exam::find($request->exam_id);
+        $subject = Subject::find($request->subject_id);
+
+        $data = $students->map(function($student) {
+            $mark = $student->marks->first();
+            return [
+                'id'               => $student->id,
+                'name'             => $student->user->name,
+                'roll_number'      => $student->roll_number,
+                'photo'            => $student->user->photo_url,
+                'existing_marks'   => $mark ? $mark->marks_obtained : null,
+                'existing_grade'   => $mark ? $mark->grade : null,
+                'existing_remarks' => $mark ? $mark->remarks : null,
+            ];
+        });
+
+        return response()->json([
+            'students'   => $data,
+            'exam'       => $exam->name ?? '',
+            'subject'    => $subject->name ?? '',
+            'full_marks' => $subject->full_marks ?? 100,
+            'pass_marks' => $subject->pass_marks ?? 33,
+        ]);
+    }
+
+    // Live search students
+    public function searchStudents(Request $request) {
+        $query = $request->get('q', '');
+
+        $students = Student::with('user', 'class', 'section')
+            ->when($query, function($q) use ($query) {
+                $q->whereHas('user', function($uq) use ($query) {
+                    $uq->where('name', 'like', "%$query%")
+                       ->orWhere('email', 'like', "%$query%");
+                })->orWhere('roll_number', 'like', "%$query%")
+                  ->orWhere('admission_number', 'like', "%$query%");
+            })
+            ->latest()
+            ->take(50)
+            ->get()
+            ->map(function($student) {
+                return [
+                    'id'               => $student->id,
+                    'name'             => $student->user->name,
+                    'email'            => $student->user->email,
+                    'photo'            => $student->user->photo_url,
+                    'admission_number' => $student->admission_number,
+                    'roll_number'      => $student->roll_number,
+                    'class'            => $student->class->name ?? '-',
+                    'section'          => $student->section->name ?? '-',
+                    'gender'           => ucfirst($student->user->gender ?? '-'),
+                    'status'           => $student->status,
+                ];
+            });
+
+        return response()->json($students);
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AssignmentController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AssignmentController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AssignmentController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Assignment;
+use App\Models\AssignmentSubmission;
+use App\Models\SchoolClass;
+use App\Models\Subject;
+use App\Models\Student;
+use Illuminate\Http\Request;
+
+class AssignmentController extends Controller {
+    public function index() {
+        $assignments = Assignment::with('class', 'subject')->latest()->paginate(15);
+        return view('assignments.index', compact('assignments'));
+    }
+
+    public function create() {
+        $classes  = SchoolClass::all();
+        $subjects = Subject::all();
+        return view('assignments.create', compact('classes', 'subjects'));
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'title'      => 'required|string|max:255',
+            'class_id'   => 'required|exists:classes,id',
+            'subject_id' => 'required|exists:subjects,id',
+            'due_date'   => 'required|date',
+        ]);
+        Assignment::create([
+            'title'       => $request->title,
+            'description' => $request->description,
+            'class_id'    => $request->class_id,
+            'subject_id'  => $request->subject_id,
+            'teacher_id'  => auth()->id(),
+            'due_date'    => $request->due_date,
+            'total_marks' => $request->total_marks ?? 100,
+            'status'      => 'active',
+        ]);
+        return redirect()->route('dashboard.assignments.index')
+            ->with('success', 'Assignment created successfully!');
+    }
+
+    public function show(Assignment $assignment) {
+        $assignment->load('class', 'subject', 'submissions');
+        return view('assignments.show', compact('assignment'));
+    }
+
+    public function edit(Assignment $assignment) {
+        $classes  = SchoolClass::all();
+        $subjects = Subject::all();
+        return view('assignments.edit', compact('assignment', 'classes', 'subjects'));
+    }
+
+    public function update(Request $request, Assignment $assignment) {
+        $assignment->update($request->all());
+        return redirect()->route('dashboard.assignments.index')
+            ->with('success', 'Assignment updated successfully!');
+    }
+
+    public function destroy(Assignment $assignment) {
+        $assignment->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.assignments.index')
+            ->with('success', 'Assignment deleted successfully!');
+    }
+
+    public function submit(Request $request, Assignment $assignment) {
+        $request->validate(['remarks' => 'nullable|string']);
+        AssignmentSubmission::updateOrCreate(
+            ['assignment_id' => $assignment->id, 'student_id' => auth()->user()->student->id ?? 0],
+            ['remarks' => $request->remarks, 'submitted_at' => now(), 'status' => 'submitted']
+        );
+        return redirect()->back()->with('success', 'Assignment submitted!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AttendanceController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AttendanceController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\AttendanceController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Attendance;
+use App\Models\Student;
+use App\Models\SchoolClass;
+use App\Models\Section;
+use Illuminate\Http\Request;
+use Carbon\Carbon;
+
+class AttendanceController extends Controller {
+    public function index(Request $request) {
+        $date    = $request->get('date', today()->toDateString());
+        $classId = $request->get('class_id');
+        $query = Attendance::with('student.user', 'class', 'section')
+                           ->where('date', $date);
+        if ($classId) {
+            $query->where('class_id', $classId);
+        }
+        $attendances = $query->paginate(20);
+        $classes     = SchoolClass::all();
+        $summary = [
+            'present'  => Attendance::where('date', $date)->where('status', 'present')->count(),
+            'absent'   => Attendance::where('date', $date)->where('status', 'absent')->count(),
+            'late'     => Attendance::where('date', $date)->where('status', 'late')->count(),
+            'half_day' => Attendance::where('date', $date)->where('status', 'half_day')->count(),
+        ];
+        return view('attendance.index', compact('attendances', 'classes', 'date', 'summary'));
+    }
+
+    public function markForm(Request $request) {
+        $classes  = SchoolClass::all();
+        $sections = Section::all();
+        $date     = $request->get('date', today()->toDateString());
+        $students = collect();
+        $classId  = $request->get('class_id');
+        $sectionId = $request->get('section_id');
+        if ($classId && $sectionId) {
+            $students = Student::with('user')
+                ->where('class_id', $classId)
+                ->where('section_id', $sectionId)
+                ->where('status', 'active')
+                ->get();
+            // Load existing attendance for today
+            $existing = Attendance::where('date', $date)
+                ->where('class_id', $classId)
+                ->where('section_id', $sectionId)
+                ->pluck('status', 'student_id');
+            $students->each(function($student) use ($existing) {
+                $student->attendance_status = $existing->get($student->id, 'present');
+            });
+        }
+        return view('attendance.mark', compact('classes', 'sections', 'students', 'date', 'classId', 'sectionId'));
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'date'       => 'required|date',
+            'class_id'   => 'required|exists:classes,id',
+            'section_id' => 'required|exists:sections,id',
+            'attendance' => 'required|array',
+        ]);
+        foreach ($request->attendance as $studentId => $status) {
+            Attendance::updateOrCreate(
+                [
+                    'student_id' => $studentId,
+                    'date'       => $request->date,
+                ],
+                [
+                    'class_id'   => $request->class_id,
+                    'section_id' => $request->section_id,
+                    'status'     => $status,
+                    'marked_by'  => auth()->id(),
+                    'remarks'    => $request->remarks[$studentId] ?? null,
+                ]
+            );
+        }
+        return redirect()->route('dashboard.attendance.index')
+            ->with('success', 'Attendance marked successfully for ' . $request->date);
+    }
+
+    public function report(Request $request) {
+        $month   = $request->get('month', date('m'));
+        $year    = $request->get('year', date('Y'));
+        $classId = $request->get('class_id');
+        $query = Student::with(['user', 'attendances' => function($q) use ($month, $year) {
+            $q->whereMonth('date', $month)->whereYear('date', $year);
+        }]);
+        if ($classId) {
+            $query->where('class_id', $classId);
+        }
+        $students = $query->where('status', 'active')->get();
+        $classes  = SchoolClass::all();
+        $daysInMonth = Carbon::create($year, $month)->daysInMonth;
+        return view('attendance.report', compact('students', 'classes', 'month', 'year', 'daysInMonth'));
+    }
+
+    public function getStudentsByClass(Request $request) {
+        $students = Student::with('user')
+            ->where('class_id', $request->class_id)
+            ->where('section_id', $request->section_id)
+            ->where('status', 'active')
+            ->get()
+            ->map(fn($s) => [
+                'id'   => $s->id,
+                'name' => $s->user->name,
+            ]);
+        return response()->json($students);
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ClassController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ClassController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ClassController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\SchoolClass;
+use App\Models\AcademicYear;
+use Illuminate\Http\Request;
+
+class ClassController extends Controller {
+    public function index() {
+        $classes       = SchoolClass::with('academicYear', 'sections', 'students')->get();
+        $academicYears = AcademicYear::all();
+        return view('classes.index', compact('classes', 'academicYears'));
+    }
+
+    public function store(Request $request) {
+        $request->validate(['name' => 'required|string|max:255']);
+        SchoolClass::create([
+            'name'             => $request->name,
+            'numeric_name'     => $request->numeric_name,
+            'academic_year_id' => $request->academic_year_id,
+        ]);
+        return redirect()->route('dashboard.classes.index')->with('success', 'Class added successfully!');
+    }
+
+    public function edit(SchoolClass $class) {
+        $academicYears = AcademicYear::all();
+        $classes       = SchoolClass::with('academicYear', 'sections', 'students')->get();
+        return view('classes.edit', compact('class', 'academicYears', 'classes'));
+    }
+
+    public function update(Request $request, SchoolClass $class) {
+        $request->validate(['name' => 'required|string|max:255']);
+        $class->update($request->all());
+        return redirect()->route('dashboard.classes.index')->with('success', 'Class updated successfully!');
+    }
+
+    public function destroy(SchoolClass $class) {
+        $class->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.classes.index')->with('success', 'Class deleted successfully!');
+    }   
+
+    public function create() { return redirect()->route('dashboard.classes.index'); }
+    public function show($id) { return redirect()->route('dashboard.classes.index'); }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\DashboardController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\DashboardController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\DashboardController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Student;
+use App\Models\Teacher;
+use App\Models\SchoolClass;
+use App\Models\ParentModel;
+use App\Models\Fee;
+use App\Models\Book;
+use App\Models\Attendance;
+use App\Models\Exam;
+use Carbon\Carbon;
+
+class DashboardController extends Controller {
+    public function index() {
+        $today = Carbon::today();
+        $stats = [
+            'total_students'  => Student::where('status', 'active')->count(),
+            'total_teachers'  => Teacher::where('status', 'active')->count(),
+            'total_classes'   => SchoolClass::count(),
+            'total_parents'   => \App\Models\ParentModel::count(),
+            'present_today'   => Attendance::where('date', $today)->where('status', 'present')->count(),
+            'absent_today'    => Attendance::where('date', $today)->where('status', 'absent')->count(),
+            'fees_collected'  => Fee::where('status', 'paid')->sum('paid_amount'),
+            'fees_pending'    => Fee::where('status', 'pending')->sum('amount'),
+            'total_books'     => \App\Models\Book::count(),
+            'upcoming_exams'  => \App\Models\Exam::where('status', 'upcoming')->count(),
+            'overdue_fees'    => Fee::where('status', 'overdue')->count(), // ← ADD THIS
+        ];
+        // Monthly attendance chart data
+        $attendanceData = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $month = Carbon::now()->subMonths($i);
+            $attendanceData[] = [
+                'month'   => $month->format('M'),
+                'present' => Attendance::whereMonth('date', $month->month)
+                                       ->whereYear('date', $month->year)
+                                       ->where('status', 'present')->count(),
+                'absent'  => Attendance::whereMonth('date', $month->month)
+                                       ->whereYear('date', $month->year)
+                                       ->where('status', 'absent')->count(),
+            ];
+        }
+        // Monthly fees data
+        $feesData = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $month = Carbon::now()->subMonths($i);
+            $feesData[] = [
+                'month'     => $month->format('M'),
+                'collected' => Fee::whereMonth('paid_date', $month->month)
+                                   ->whereYear('paid_date', $month->year)
+                                   ->where('status', 'paid')->sum('paid_amount'),
+            ];
+        }
+        $recentStudents = Student::with('user', 'class', 'section')
+                                  ->latest()->take(5)->get();
+        $upcomingExams = Exam::where('status', 'upcoming')
+                              ->orderBy('start_date')->take(5)->get();
+        // Students by class chart data
+        $classStats = [
+            'labels' => SchoolClass::pluck('name')->toArray(),
+            'data'   => SchoolClass::withCount('students')->get()->pluck('students_count')->toArray(),
+        ];
+        return view('dashboard.index', compact(
+            'stats', 'attendanceData', 'feesData', 'recentStudents', 'upcomingExams', 'classStats'
+        ));
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\EventController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\EventController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\EventController.php
+============================================================
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Event;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class EventController extends Controller
+{
+    /**
+     * Display all events.
+     */
+    public function index()
+    {
+        $events = Event::latest()->paginate(10);
+
+        return view('events.index', compact('events'));
+    }
+
+    /**
+     * Show the form for creating an event.
+     */
+    public function create()
+    {
+        return view('events.create');
+    }
+
+    /**
+     * Store a newly created event.
+     */
+    public function store(Request $request)
+    {
+        $validated = $request->validate([
+            'title' => 'required|string|max:255',
+            'description' => 'nullable|string',
+            'start_date' => 'required|date',
+            'end_date' => 'nullable|date|after_or_equal:start_date',
+            'location' => 'nullable|string|max:255',
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
+            'status' => 'nullable|string|max:50',
+        ]);
+
+        if ($request->hasFile('image')) {
+            $validated['image'] = $request->file('image')
+                ->store('events', 'public');
+        }
+
+        Event::create($validated);
+
+        return redirect()
+            ->route('dashboard.events.index')
+            ->with('success', 'Event created successfully.');
+    }
+
+    /**
+     * Display a specific event.
+     */
+    public function show(Event $event)
+    {
+        return view('events.show', compact('event'));
+    }
+
+    /**
+     * Show the form for editing an event.
+     */
+    public function edit(Event $event)
+    {
+        return view('events.edit', compact('event'));
+    }
+
+    /**
+     * Update an existing event.
+     */
+    public function update(Request $request, Event $event)
+    {
+        $validated = $request->validate([
+            'title' => 'required|string|max:255',
+            'description' => 'nullable|string',
+            'start_date' => 'required|date',
+            'end_date' => 'nullable|date|after_or_equal:start_date',
+            'location' => 'nullable|string|max:255',
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
+            'status' => 'nullable|string|max:50',
+        ]);
+
+        if ($request->hasFile('image')) {
+
+            if ($event->image) {
+                Storage::disk('public')->delete($event->image);
+            }
+
+            $validated['image'] = $request->file('image')
+                ->store('events', 'public');
+        }
+
+        $event->update($validated);
+
+        return redirect()
+            ->route('dashboard.events.index')
+            ->with('success', 'Event updated successfully.');
+    }
+
+    /**
+     * Delete an event.
+     */
+    public function destroy(Event $event)
+    {
+        if ($event->image) {
+            Storage::disk('public')->delete($event->image);
+        }
+
+        $event->delete();
+
+        return redirect()
+            ->route('dashboard.events.index')
+            ->with('success', 'Event deleted successfully.');
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ExamController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ExamController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ExamController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Exam;
+use App\Models\AcademicYear;
+use Illuminate\Http\Request;
+
+class ExamController extends Controller {
+    public function index() {
+        $exams = Exam::with('academicYear')->latest()->paginate(15);
+        return view('exams.index', compact('exams'));
+    }
+
+    public function create() {
+        $academicYears = AcademicYear::all();
+        return view('exams.create', compact('academicYears'));
+    }
+    
+    public function store(Request $request) {
+        $request->validate([
+            'name'             => 'required|string|max:255',
+            'academic_year_id' => 'required|exists:academic_years,id',
+            'start_date'       => 'required|date',
+            'end_date'         => 'required|date|after_or_equal:start_date',
+        ]);
+        Exam::create($request->all());
+        return redirect()->route('dashboard.exams.index')->with('success', 'Exam created successfully!');
+    }
+
+    public function show(Exam $exam) {
+        $exam->load('academicYear', 'marks');
+        return view('exams.show', compact('exam'));
+    }
+
+    public function edit(Exam $exam) {
+        $academicYears = AcademicYear::all();
+        return view('exams.edit', compact('exam', 'academicYears'));
+    }
+
+    public function update(Request $request, Exam $exam) {
+        $request->validate([
+            'name'       => 'required|string|max:255',
+            'start_date' => 'required|date',
+            'end_date'   => 'required|date|after_or_equal:start_date',
+            'status'     => 'required|in:upcoming,ongoing,completed',
+        ]);
+
+        $exam->update($request->all());
+        return redirect()->route('dashboard.exams.index')->with('success', 'Exam updated successfully!');
+    }
+
+    public function destroy(Exam $exam) {
+        $exam->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.exams.index')->with('success', 'Exam deleted successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\FeeController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\FeeController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\FeeController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Fee;
+use App\Models\FeeType;
+use App\Models\Student;
+use Illuminate\Http\Request;
+use Carbon\Carbon;
+
+class FeeController extends Controller {
+    public function index(Request $request) {
+        $query = Fee::with('student.user', 'feeType');
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+        if ($request->filled('month')) {
+            $query->where('month', $request->month);
+        }
+        if ($request->filled('search')) {
+            $search = $request->search;
+            $query->whereHas('student.user', fn($q) => $q->where('name', 'like', "%$search%"))
+                  ->orWhereHas('student', fn($q) => $q->where('admission_number', 'like', "%$search%"));
+        }
+        $fees = $query->latest()->paginate(15);
+        $summary = [
+            'total_collected' => Fee::where('status', 'paid')->sum('paid_amount'),
+            'total_pending'   => Fee::where('status', 'pending')->sum('amount'),
+            'total_overdue'   => Fee::where('status', 'overdue')->count(),
+        ];
+        return view('fees.index', compact('fees', 'summary'));
+    }
+
+    public function create() {
+        $students = Student::with('user')->where('status', 'active')->get();
+        $feeTypes = FeeType::all();
+        return view('fees.create', compact('students', 'feeTypes'));
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'student_id'  => 'required|exists:students,id',
+            'fee_type_id' => 'required|exists:fee_types,id',
+            'amount'      => 'required|numeric|min:0',
+            'due_date'    => 'required|date',
+            'month'       => 'nullable|string',
+        ]);
+        $receiptNumber = 'RCP-' . date('Ymd') . '-' . str_pad(Fee::count() + 1, 4, '0', STR_PAD_LEFT);
+        Fee::create([
+            'student_id'     => $request->student_id,
+            'fee_type_id'    => $request->fee_type_id,
+            'amount'         => $request->amount,
+            'discount'       => $request->discount ?? 0,
+            'fine'           => $request->fine ?? 0,
+            'due_date'       => $request->due_date,
+            'month'          => $request->month,
+            'receipt_number' => $receiptNumber,
+            'status'         => 'pending',
+        ]);
+        return redirect()->route('dashboard.fees.index')->with('success', 'Fee created successfully!');
+    }
+
+    public function show(Fee $fee) {
+        $fee->load('student.user', 'feeType');
+        return view('fees.show', compact('fee'));
+    }
+
+    public function edit(Fee $fee) {
+        $students = Student::with('user')->where('status', 'active')->get();
+        $feeTypes = FeeType::all();
+        return view('fees.edit', compact('fee', 'students', 'feeTypes'));
+    }
+
+    public function update(Request $request, Fee $fee) {
+        $request->validate([
+            'amount'   => 'required|numeric|min:0',
+            'due_date' => 'required|date',
+        ]);
+        $fee->update($request->all());
+        return redirect()->route('dashboard.fees.index')->with('success', 'Fee updated successfully!');
+    }
+
+    public function destroy(Fee $fee) {
+        $fee->delete();
+        return redirect()->route('dashboard.fees.index')->with('success', 'Fee deleted successfully!');
+    }
+
+    public function collect(Request $request, Fee $fee) {
+        $request->validate([
+            'paid_amount' => 'required|numeric|min:0',
+        ]);
+        $totalDue = $fee->amount + $fee->fine - $fee->discount;
+        $status   = $request->paid_amount >= $totalDue ? 'paid' : 'partial';
+        $fee->update([
+            'paid_amount' => $request->paid_amount,
+            'status'      => $status,
+            'paid_date'   => now()->toDateString(),
+        ]);
+        // Notify about fee payment
+        \App\Models\SystemNotification::notifyAdmins(
+            'Fee Payment Received',
+            'PKR ' . number_format($request->paid_amount) . ' fee collected',
+            route('dashboard.fees.index'),
+            'fas fa-money-bill-wave',
+            '#10b981'
+        );
+        return redirect()->back()->with('success', 'Payment collected successfully!');
+    }
+
+    public function receipt(Fee $fee) {
+        $fee->load('student.user', 'feeType');
+        return view('fees.receipt', compact('fee'));
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LibraryController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LibraryController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LibraryController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Book;
+use App\Models\BookCategory;
+use App\Models\BookIssue;
+use App\Models\User;
+use Illuminate\Http\Request;
+
+class LibraryController extends Controller {
+    public function index() {
+        $books = Book::with('category')->latest()->paginate(15);
+        return view('library.index', compact('books'));
+    }
+
+    public function create() {
+        $categories = BookCategory::all();
+        return view('library.create', compact('categories'));
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'title'       => 'required|string|max:255',
+            'author'      => 'required|string|max:255',
+            'category_id' => 'required|exists:book_categories,id',
+        ]);
+
+        Book::create($request->all());
+        return redirect()->route('dashboard.library.books.index')
+            ->with('success', 'Book added successfully!');
+    }
+
+    public function show(Book $book) {
+        $book->load('category', 'issues.user');
+        return view('library.show', compact('book'));
+    }
+
+    public function edit(Book $book) {
+        $categories = BookCategory::all();
+        return view('library.edit', compact('book', 'categories'));
+    }
+
+    public function update(Request $request, Book $book) {
+        $book->update($request->all());
+        return redirect()->route('dashboard.library.books.index')
+            ->with('success', 'Book updated successfully!');
+    }
+
+    public function destroy(Book $book) {
+        $book->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.library.books.index')
+            ->with('success', 'Book deleted successfully!');
+    }
+
+    public function issueForm() {
+        $books = Book::where('available_copies', '>', 0)->get();
+        $users = User::all();
+        return view('library.issue', compact('books', 'users'));
+    }
+
+    public function issueBook(Request $request) {
+        $request->validate([
+            'book_id'    => 'required|exists:books,id',
+            'user_id'    => 'required|exists:users,id',
+            'issue_date' => 'required|date',
+            'due_date'   => 'required|date|after:issue_date',
+        ]);
+        BookIssue::create([
+            'book_id'    => $request->book_id,
+            'user_id'    => $request->user_id,
+            'issue_date' => $request->issue_date,
+            'due_date'   => $request->due_date,
+            'status'     => 'issued',
+        ]);
+        // Decrease available copies
+        $book = Book::find($request->book_id);
+        $book->decrement('available_copies');
+        return redirect()->route('dashboard.library.books.index')
+            ->with('success', 'Book issued successfully!');
+    }
+
+    public function returnBook(BookIssue $issue) {
+        $issue->update([
+            'return_date' => now()->toDateString(),
+            'status'      => 'returned',
+        ]);
+        // Increase available copies
+        $issue->book->increment('available_copies');
+        return redirect()->back()->with('success', 'Book returned successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\MarkController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\MarkController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\MarkController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+
+use App\Http\Controllers\Controller;
+use App\Models\Mark;
+use App\Models\Exam;
+use App\Models\Student;
+use App\Models\Subject;
+use App\Models\SchoolClass;
+use Illuminate\Http\Request;
+
+class MarkController extends Controller
+{
+    /**
+     * Display the marks entry form.
+     */
+    public function entryForm(Request $request)
+    {
+        $exams = Exam::all();
+        $classes = SchoolClass::all();
+        $subjects = Subject::all();
+
+        $students = collect();
+        $selectedExam = null;
+        $selectedSubject = null;
+
+        if (
+            $request->filled('exam_id') &&
+            $request->filled('class_id') &&
+            $request->filled('subject_id')
+        ) {
+            $selectedExam = Exam::find($request->exam_id);
+            $selectedSubject = Subject::find($request->subject_id);
+
+            $students = Student::with([
+                'user',
+                'marks' => function ($query) use ($request) {
+                    $query->where('exam_id', $request->exam_id)
+                        ->where('subject_id', $request->subject_id);
+                }
+            ])
+                ->where('class_id', $request->class_id)
+                ->where('status', 'active')
+                ->get();
+        }
+
+        return view('exams.marks-entry', compact(
+            'exams',
+            'classes',
+            'subjects',
+            'students',
+            'selectedExam',
+            'selectedSubject'
+        ));
+    }
+
+
+    /**
+     * Save student marks.
+     */
+    public function store(Request $request)
+    {
+        $request->validate([
+            'exam_id'    => 'required|exists:exams,id',
+            'subject_id' => 'required|exists:subjects,id',
+            'marks'      => 'required|array',
+        ]);
+
+        $subject = Subject::findOrFail($request->subject_id);
+
+        foreach ($request->marks as $studentId => $marksObtained) {
+
+            if ($marksObtained === null || $marksObtained === '') {
+                continue;
+            }
+
+            $grade = $this->calculateGrade(
+                $marksObtained,
+                $subject->full_marks
+            );
+
+            Mark::updateOrCreate(
+                [
+                    'student_id' => $studentId,
+                    'exam_id'    => $request->exam_id,
+                    'subject_id' => $request->subject_id,
+                ],
+                [
+                    'marks_obtained' => $marksObtained,
+                    'full_marks'     => $subject->full_marks,
+                    'grade'          => $grade,
+                    'remarks'        => $request->remarks[$studentId] ?? null,
+                ]
+            );
+        }
+
+        return redirect()->back()->with(
+            'success',
+            'Marks saved successfully!'
+        );
+    }
+
+
+    /**
+     * Calculate a student's grade.
+     */
+    private function calculateGrade($marks, $fullMarks)
+    {
+        if ($fullMarks <= 0) {
+            return '-';
+        }
+
+        $percentage = ($marks / $fullMarks) * 100;
+
+        if ($percentage >= 90) return 'A+';
+        if ($percentage >= 80) return 'A';
+        if ($percentage >= 70) return 'B';
+        if ($percentage >= 60) return 'C';
+        if ($percentage >= 50) return 'D';
+        if ($percentage >= 33) return 'E';
+
+        return 'F';
+    }
+
+
+    /**
+     * Display an individual student's report card.
+     */
+    public function reportCard(Student $student, Exam $exam)
+    {
+        $student->load('user', 'class', 'section');
+
+        $marks = Mark::with('subject')
+            ->where('student_id', $student->id)
+            ->where('exam_id', $exam->id)
+            ->get();
+
+        $totalObtained = $marks->sum('marks_obtained');
+        $totalFull = $marks->sum('full_marks');
+
+        $percentage = $totalFull > 0
+            ? round(($totalObtained / $totalFull) * 100, 2)
+            : 0;
+
+        $grade = $totalFull > 0
+            ? $this->calculateGrade($totalObtained, $totalFull)
+            : '-';
+
+        return view('exams.report-card', compact(
+            'student',
+            'exam',
+            'marks',
+            'totalObtained',
+            'totalFull',
+            'percentage',
+            'grade'
+        ));
+    }
+
+
+    /**
+     * Display and generate report cards for an entire class.
+     */
+    public function classReports(Request $request)
+    {
+        // Load examination and class dropdown options.
+        $exams = Exam::with('academicYear')->get();
+
+        $classes = SchoolClass::all();
+
+        // Initial page state.
+        $students = collect();
+        $exam = null;
+
+        // Check whether the user has selected an exam or class.
+        $hasSelection = $request->filled('exam_id') ||
+                        $request->filled('class_id');
+
+        if ($hasSelection) {
+
+            // Validate both selections.
+            $validated = $request->validate([
+                'exam_id' => 'required|exists:exams,id',
+                'class_id' => 'required|exists:classes,id',
+            ]);
+
+            // Get the selected examination.
+            $exam = Exam::with('academicYear')
+                ->findOrFail($validated['exam_id']);
+
+            // Fetch every student in the selected class.
+            $students = Student::with([
+                'user',
+                'class',
+                'section',
+                'marks' => function ($query) use ($exam) {
+                    $query->where('exam_id', $exam->id)
+                        ->with('subject');
+                }
+            ])
+                ->where('class_id', $validated['class_id'])
+                ->orderBy('admission_number')
+                ->get();
+
+            // Calculate each student's report-card summary.
+            foreach ($students as $student) {
+
+                $totalObtained = $student->marks->sum('marks_obtained');
+
+                $totalFull = $student->marks->sum('full_marks');
+
+                $percentage = $totalFull > 0
+                    ? round(($totalObtained / $totalFull) * 100, 2)
+                    : 0;
+
+                $overallGrade = $totalFull > 0
+                    ? $this->calculateGrade($totalObtained, $totalFull)
+                    : '-';
+
+                // Make calculated values available to the Blade view.
+                $student->setAttribute('total_obtained', $totalObtained);
+                $student->setAttribute('total_full', $totalFull);
+                $student->setAttribute('percentage', $percentage);
+                $student->setAttribute('overall_grade', $overallGrade);
+            }
+        }
+
+        return view('exams.class-report-cards', compact(
+            'exams',
+            'classes',
+            'students',
+            'exam'
+        ));
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\NoticeController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\NoticeController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\NoticeController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Notice;
+use Illuminate\Http\Request;
+
+class NoticeController extends Controller {
+    public function index() {
+        $notices = Notice::with('publisher')->latest()->paginate(15);
+        return view('notices.index', compact('notices'));
+    }
+
+    public function create() {
+        return view('notices.create');
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'title'   => 'required|string|max:255',
+            'content' => 'required|string',
+            'audience'=> 'required',
+        ]);
+        Notice::create([
+            'title'        => $request->title,
+            'content'      => $request->content,
+            'audience'     => $request->audience,
+            'publish_date' => $request->publish_date ?? now()->toDateString(),
+            'status'       => $request->status ?? 'active',
+            'published_by' => auth()->id(),
+        ]);
+        return redirect()->route('dashboard.notices.index')
+            ->with('success', 'Notice published successfully!');
+    }
+
+    public function show(Notice $notice) {
+        return view('notices.show', compact('notice'));
+    }
+
+    public function edit(Notice $notice) {
+        return view('notices.edit', compact('notice'));
+    }
+
+    public function update(Request $request, Notice $notice) {
+        $notice->update($request->all());
+        return redirect()->route('dashboard.notices.index')
+            ->with('success', 'Notice updated successfully!');
+    }
+
+    public function destroy(Notice $notice) {
+        $notice->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.notices.index')
+            ->with('success', 'Notice deleted successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ProfileController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ProfileController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ProfileController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+
+class ProfileController extends Controller {
+    public function index() {
+        return view('profile.index');
+    }
+
+    public function update(Request $request) {
+        $user = auth()->user();
+        $request->validate([
+            'name'  => 'required|string|max:255',
+            'email' => 'required|email|unique:users,email,' . $user->id,
+            'photo' => 'nullable|image|mimes:jpg,jpeg,png|max:2048',
+        ]);
+        if ($request->hasFile('photo')) {
+            if ($user->photo) {
+                Storage::disk('public')->delete('photos/' . $user->photo);
+            }
+            $photoName = time() . '.' . $request->photo->extension();
+            $request->photo->storeAs('photos', $photoName, 'public');
+            $user->update(['photo' => $photoName]);
+        }
+        $user->update([
+            'name'          => $request->name,
+            'email'         => $request->email,
+            'phone'         => $request->phone,
+            'gender'        => $request->gender,
+            'date_of_birth' => $request->date_of_birth,
+            'blood_group'   => $request->blood_group,
+            'address'       => $request->address,
+        ]);
+        return redirect()->back()->with('success', 'Profile updated successfully!');
+    }
+
+    public function changePassword() {
+        return view('profile.change-password');
+    }
+
+    public function updatePassword(Request $request) {
+        $request->validate([
+            'current_password' => 'required',
+            'password'         => 'required|min:8|confirmed',
+        ]);
+        if (!Hash::check($request->current_password, auth()->user()->password)) {
+            return redirect()->back()->with('error', 'Current password is incorrect!');
+        }
+        auth()->user()->update([
+            'password' => Hash::make($request->password),
+        ]);
+        return redirect()->back()->with('success', 'Password changed successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ReportController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ReportController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\ReportController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Student;
+use App\Models\Teacher;
+use App\Models\Attendance;
+use App\Models\Fee;
+use App\Models\Exam;
+use App\Models\Mark;
+use App\Models\SchoolClass;
+use Illuminate\Http\Request;
+use Carbon\Carbon;
+
+class ReportController extends Controller {
+    public function students(Request $request) {
+        $query = Student::with('user', 'class', 'section');
+        if ($request->filled('class_id')) {
+            $query->where('class_id', $request->class_id);
+        }
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+        if ($request->filled('gender')) {
+            $query->whereHas('user', fn($q) => $q->where('gender', $request->gender));
+        }
+        $students = $query->get();
+        $classes  = SchoolClass::all();
+        $summary = [
+            'total'    => $students->count(),
+            'active'   => $students->where('status', 'active')->count(),
+            'inactive' => $students->where('status', 'inactive')->count(),
+            'male'     => $students->filter(fn($s) => $s->user->gender === 'male')->count(),
+            'female'   => $students->filter(fn($s) => $s->user->gender === 'female')->count(),
+        ];
+        return view('reports.students', compact('students', 'classes', 'summary'));
+    }
+
+    public function attendance(Request $request) {
+        $month   = $request->get('month', date('m'));
+        $year    = $request->get('year', date('Y'));
+        $classId = $request->get('class_id');
+        $query = Student::with(['user', 'attendances' => function($q) use ($month, $year) {
+            $q->whereMonth('date', $month)->whereYear('date', $year);
+        }])->where('status', 'active');
+        if ($classId) $query->where('class_id', $classId);
+        $students = $query->get();
+        $classes  = SchoolClass::all();
+        return view('reports.attendance', compact('students', 'classes', 'month', 'year'));
+    }
+
+    public function fees(Request $request) {
+        $query = Fee::with('student.user', 'feeType');
+        if ($request->filled('status')) $query->where('status', $request->status);
+        if ($request->filled('month'))  $query->where('month', $request->month);
+        $fees = $query->get();
+        $summary = [
+            'total_amount'    => $fees->sum('amount'),
+            'total_collected' => $fees->sum('paid_amount'),
+            'total_pending'   => $fees->where('status', 'pending')->sum('amount'),
+            'total_paid'      => $fees->where('status', 'paid')->count(),
+            'total_pending_count' => $fees->where('status', 'pending')->count(),
+        ];
+        return view('reports.fees', compact('fees', 'summary'));
+    }
+
+    public function exams(Request $request) {
+        $exams = Exam::with('academicYear')->get();
+        return view('reports.exams', compact('exams'));
+    }
+
+    public function export(Request $request, $type, $format) {
+        if ($type === 'students') {
+            $data = Student::with('user', 'class', 'section')->get();
+            if ($format === 'csv') {
+                $headers = ['Content-Type' => 'text/csv', 'Content-Disposition' => 'attachment; filename=students.csv'];
+                $callback = function() use ($data) {
+                    $file = fopen('php://output', 'w');
+                    fputcsv($file, ['#', 'Name', 'Email', 'Admission No', 'Roll No', 'Class', 'Section', 'Gender', 'Status']);
+                    foreach ($data as $i => $student) {
+                        fputcsv($file, [
+                            $i + 1,
+                            $student->user->name,
+                            $student->user->email,
+                            $student->admission_number,
+                            $student->roll_number,
+                            $student->class->name ?? '-',
+                            $student->section->name ?? '-',
+                            ucfirst($student->user->gender ?? '-'),
+                            ucfirst($student->status),
+                        ]);
+                    }
+                    fclose($file);
+                };
+                return response()->stream($callback, 200, $headers);
+            }
+        }
+        if ($type === 'fees') {
+            $data = Fee::with('student.user', 'feeType')->get();
+            if ($format === 'csv') {
+                $headers = ['Content-Type' => 'text/csv', 'Content-Disposition' => 'attachment; filename=fees.csv'];
+                $callback = function() use ($data) {
+                    $file = fopen('php://output', 'w');
+                    fputcsv($file, ['#', 'Student', 'Fee Type', 'Month', 'Amount', 'Paid', 'Status', 'Due Date']);
+                    foreach ($data as $i => $fee) {
+                        fputcsv($file, [
+                            $i + 1,
+                            $fee->student->user->name ?? '-',
+                            $fee->feeType->name ?? '-',
+                            $fee->month ?? '-',
+                            $fee->amount,
+                            $fee->paid_amount,
+                            ucfirst($fee->status),
+                            $fee->due_date,
+                        ]);
+                    }
+                    fclose($file);
+                };
+                return response()->stream($callback, 200, $headers);
+            }
+        }
+        return redirect()->back()->with('error', 'Export format not supported.');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SectionController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SectionController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SectionController.php
+============================================================
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Section;
+use App\Models\SchoolClass;
+use Illuminate\Http\Request;
+
+class SectionController extends Controller {
+    public function index() {
+        $sections = Section::with('class')->get();
+        $classes  = SchoolClass::all();
+        return view('sections.index', compact('sections', 'classes'));
+    }
+
+    public function store(Request $request) {
+        $request->validate(['name' => 'required', 'class_id' => 'required|exists:classes,id']);
+        Section::create($request->all());
+        return redirect()->route('dashboard.sections.index')->with('success', 'Section added!');
+    }
+
+    public function destroy(Section $section) {
+        $section->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.sections.index')->with('success', 'Section deleted!');
+    }
+
+    public function create() { return redirect()->route('dashboard.sections.index'); }
+    public function show($id){ return redirect()->route('dashboard.sections.index'); }
+    public function edit(Section $section) {
+        $classes = SchoolClass::all();
+        $sections = Section::with('class')->get();
+        return view('sections.edit', compact('section','classes','sections'));
+    }
+    public function update(Request $request, Section $section) {
+        $section->update($request->all());
+        return redirect()->route('dashboard.sections.index')->with('success', 'Section updated!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SettingController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SettingController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SettingController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Setting;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class SettingController extends Controller {
+    public function index() {
+        $settings = Setting::pluck('value', 'key');
+        return view('settings.index', compact('settings'));
+    }
+
+    public function update(Request $request) {
+        $request->validate([
+            'school_name'  => 'required|string|max:255',
+            'school_email' => 'required|email',
+        ]);
+        $skip = ['_token', '_method', 'logo'];
+        foreach ($request->except($skip) as $key => $value) {
+            Setting::updateOrCreate(['key' => $key], ['value' => $value]);
+        }
+        // Handle logo upload
+        if ($request->hasFile('logo')) {
+            $request->validate(['logo' => 'image|mimes:jpg,jpeg,png|max:2048']);
+            // Delete old logo
+            $oldLogo = Setting::where('key', 'school_logo')->first();
+            if ($oldLogo && $oldLogo->value && $oldLogo->value !== 'logo.png') {
+                Storage::disk('public')->delete('logos/' . $oldLogo->value);
+            }
+            $logoName = 'logo_' . time() . '.' . $request->logo->extension();
+            $request->logo->storeAs('logos', $logoName, 'public');
+            Setting::updateOrCreate(['key' => 'school_logo'], ['value' => $logoName]);
+        }
+        return redirect()->back()->with('success', 'Settings updated successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\StudentController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\StudentController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\StudentController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Student;
+use App\Models\User;
+use App\Models\SchoolClass;
+use App\Models\Section;
+use App\Models\AcademicYear;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+
+
+class StudentController extends Controller
+{
+    public function index(Request $request)
+    {
+        $query = Student::with('user', 'class', 'section');
+
+        if ($request->filled('class_id')) {
+            $query->where('class_id', $request->class_id);
+        }
+
+        if ($request->filled('section_id')) {
+            $query->where('section_id', $request->section_id);
+        }
+
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+
+        if ($request->filled('search')) {
+            $search = $request->search;
+
+            $query->where(function ($q) use ($search) {
+                $q->whereHas('user', function ($userQuery) use ($search) {
+                    $userQuery->where('name', 'like', "%{$search}%");
+                })
+                ->orWhere('roll_number', 'like', "%{$search}%")
+                ->orWhere('admission_number', 'like', "%{$search}%");
+            });
+        }
+
+        $students = $query->latest()->paginate(15);
+        $classes = SchoolClass::all();
+        $sections = Section::all();
+
+        return view('students.index', compact('students', 'classes', 'sections'));
+    }
+
+    public function create()
+    {
+        $classes = SchoolClass::all();
+        $sections = Section::all();
+        $academicYears = AcademicYear::all();
+
+        return view('students.create', compact('classes', 'sections', 'academicYears'));
+    }
+
+    public function store(Request $request)
+    {
+        $request->validate([
+            'name'               => 'required|string|max:255',
+            'phone'              => 'nullable|string|max:20',
+            'date_of_birth'      => 'required|date',
+            'gender'             => 'required|in:male,female,other',
+            'blood_group'        => 'nullable|in:A+,A-,B+,B-,AB+,AB-,O+,O-',
+            'address'            => 'nullable|string',
+            'class_id'           => 'required|exists:classes,id',
+            'section_id'         => 'required|exists:sections,id',
+            'academic_year_id'   => 'required|exists:academic_years,id',
+            'admission_date'     => 'required|date',
+            'previous_school'    => 'nullable|string|max:255',
+            'medical_conditions' => 'nullable|string|max:255',
+            'photo'              => 'nullable|image|mimes:jpg,jpeg,png|max:2048',
+        ]);
+
+        // Handle photo upload
+        $photoName = null;
+
+        if ($request->hasFile('photo')) {
+            $photoName = time() . '.' . $request->photo->extension();
+
+            $request->photo->storeAs('photos', $photoName, 'public');
+        }
+
+        // Create student user record (no student email)
+        $user = User::create([
+            'name'          => $request->name,
+            'password'      => Hash::make('password123'),
+            'phone'         => $request->phone,
+            'date_of_birth' => $request->date_of_birth,
+            'gender'        => $request->gender,
+            'blood_group'   => $request->blood_group,
+            'address'       => $request->address,
+            'photo'         => $photoName,
+            'status'        => 'active',
+        ]);
+
+        $user->assignRole('student');
+
+        // Generate admission and roll numbers
+        $studentNumber = Student::count() + 1;
+
+        $admissionNumber = 'ADM-' . date('Y') . '-' .
+            str_pad($studentNumber, 4, '0', STR_PAD_LEFT);
+
+        $rollNumber = $request->class_id .
+            $request->section_id .
+            str_pad($studentNumber, 3, '0', STR_PAD_LEFT);
+
+        // Create student record
+        Student::create([
+            'user_id'            => $user->id,
+            'roll_number'        => $rollNumber,
+            'admission_number'   => $admissionNumber,
+            'admission_date'     => $request->admission_date,
+            'class_id'           => $request->class_id,
+            'section_id'         => $request->section_id,
+            'academic_year_id'   => $request->academic_year_id,
+            'previous_school'    => $request->previous_school,
+            'medical_conditions' => $request->medical_conditions,
+            'status'             => 'active',
+        ]);
+
+        // Notify administrators
+        \App\Models\SystemNotification::notifyAdmins(
+            'New Student Registered',
+            $request->name . ' has been registered in the system',
+            route('dashboard.students.index'),
+            'fas fa-user-graduate',
+            '#2563eb'
+        );
+
+        $message = 'Student registered successfully!';
+
+        // JSON response for AJAX
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success'  => true,
+                'message'  => $message,
+                'redirect' => route('dashboard.students.index'),
+            ]);
+        }
+
+        return redirect()
+            ->route('dashboard.students.index')
+            ->with('success', $message);
+    }
+
+    public function show(Student $student)
+    {
+        $student->load(
+            'user',
+            'class',
+            'section',
+            'academicYear',
+            'attendances',
+            'marks.subject',
+            'fees'
+        );
+
+        return view('students.show', compact('student'));
+    }
+
+    public function edit(Student $student)
+    {
+        $student->load('user');
+
+        $classes = SchoolClass::all();
+        $sections = Section::all();
+        $academicYears = AcademicYear::all();
+
+        return view('students.edit', compact(
+            'student',
+            'classes',
+            'sections',
+            'academicYears'
+        ));
+    }
+
+    public function update(Request $request, Student $student)
+    {
+        $request->validate([
+            'name'               => 'required|string|max:255',
+            'phone'              => 'nullable|string|max:20',
+            'date_of_birth'      => 'nullable|date',
+            'gender'             => 'nullable|in:male,female,other',
+            'blood_group'        => 'nullable|in:A+,A-,B+,B-,AB+,AB-,O+,O-',
+            'address'            => 'nullable|string',
+            'class_id'           => 'required|exists:classes,id',
+            'section_id'         => 'required|exists:sections,id',
+            'academic_year_id'   => 'nullable|exists:academic_years,id',
+            'status'             => 'required|in:active,inactive,transferred,graduated',
+            'previous_school'    => 'nullable|string|max:255',
+            'medical_conditions' => 'nullable|string|max:255',
+            'photo'              => 'nullable|image|mimes:jpg,jpeg,png|max:2048',
+        ]);
+
+        // Update photo when a new one is uploaded
+        if ($request->hasFile('photo')) {
+
+            if ($student->user->photo) {
+                Storage::disk('public')->delete(
+                    'photos/' . $student->user->photo
+                );
+            }
+
+            $photoName = time() . '.' . $request->photo->extension();
+
+            $request->photo->storeAs('photos', $photoName, 'public');
+
+            $student->user->update([
+                'photo' => $photoName,
+            ]);
+        }
+
+        // Update personal information
+        // Students do not have email addresses
+        $student->user->update([
+            'name'          => $request->name,
+            'phone'         => $request->phone,
+            'date_of_birth' => $request->date_of_birth,
+            'gender'        => $request->gender,
+            'blood_group'   => $request->blood_group,
+            'address'       => $request->address,
+        ]);
+
+        // Update academic information
+        $student->update([
+            'class_id'           => $request->class_id,
+            'section_id'         => $request->section_id,
+            'academic_year_id'   => $request->academic_year_id,
+            'previous_school'    => $request->previous_school,
+            'medical_conditions' => $request->medical_conditions,
+            'status'             => $request->status,
+        ]);
+
+        $message = 'Student updated successfully!';
+
+        // JSON response for AJAX
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success'  => true,
+                'message'  => $message,
+                'redirect' => route('dashboard.students.index'),
+            ]);
+        }
+
+        return redirect()
+            ->route('dashboard.students.index')
+            ->with('success', $message);
+    }
+
+    public function destroy(Student $student)
+    {
+        if ($student->user->photo) {
+            Storage::disk('public')->delete(
+                'photos/' . $student->user->photo
+            );
+        }
+
+        $student->user->delete();
+
+        if (request()->ajax()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Student deleted successfully!',
+            ]);
+        }
+
+        return redirect()
+            ->route('dashboard.students.index')
+            ->with('success', 'Student deleted successfully!');
+    }
+
+    public function idCard(Student $student)
+    {
+        $student->load('user', 'class', 'section');
+
+        return view('students.id-card', compact('student'));
+    }
+
+    public function promoteForm(Student $student)
+    {
+        $classes = SchoolClass::all();
+        $sections = Section::all();
+
+        return view('students.promote', compact(
+            'student',
+            'classes',
+            'sections'
+        ));
+    }
+
+    public function promote(Request $request, Student $student)
+    {
+        $request->validate([
+            'to_class_id'   => 'required|exists:classes,id',
+            'to_section_id' => 'required|exists:sections,id',
+        ]);
+
+        StudentPromotion::create([
+            'student_id'       => $student->id,
+            'from_class_id'    => $student->class_id,
+            'to_class_id'      => $request->to_class_id,
+            'from_section_id'  => $student->section_id,
+            'to_section_id'    => $request->to_section_id,
+            'academic_year_id' => $student->academic_year_id,
+            'promoted_by'      => auth()->id(),
+            'promoted_at'      => now(),
+        ]);
+
+        $student->update([
+            'class_id'   => $request->to_class_id,
+            'section_id' => $request->to_section_id,
+        ]);
+
+        return redirect()
+            ->route('dashboard.students.index')
+            ->with('success', 'Student promoted successfully!');
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SubjectController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SubjectController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\SubjectController.php
+============================================================
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Subject;
+use Illuminate\Http\Request;
+
+class SubjectController extends Controller {
+    public function index() {
+        $subjects = Subject::all();
+        return view('subjects.index', compact('subjects'));
+    }
+
+    public function store(Request $request) {
+        $request->validate(['name' => 'required', 'code' => 'required|unique:subjects,code']);
+        Subject::create($request->all());
+        return redirect()->route('dashboard.subjects.index')->with('success', 'Subject added!');
+    }
+
+    public function destroy(Subject $subject) {
+        $subject->delete();
+        if(request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.subjects.index')->with('success', 'Subject deleted!');
+    }
+
+    public function create() { return redirect()->route('dashboard.subjects.index'); }
+    public function show($id){ return redirect()->route('dashboard.subjects.index'); }
+    public function edit(Subject $subject) {
+        $subjects = Subject::all();
+        return view('subjects.edit', compact('subject','subjects'));
+    }
+
+    public function update(Request $request, Subject $subject) {
+        $subject->update($request->all());
+        return redirect()->route('dashboard.subjects.index')->with('success', 'Subject updated!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\TeacherController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\TeacherController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\TeacherController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Teacher;
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+
+class TeacherController extends Controller {
+    public function index(Request $request) {
+        $query = Teacher::with('user');
+        if ($request->filled('search')) {
+            $search = $request->search;
+            $query->whereHas('user', fn($q) => $q->where('name', 'like', "%$search%")
+                ->orWhere('email', 'like', "%$search%"))
+                ->orWhere('employee_id', 'like', "%$search%");
+        }
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+        $teachers = $query->latest()->paginate(15);
+        return view('teachers.index', compact('teachers'));
+    }
+
+    public function create() {
+        return view('teachers.create');
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'name'          => 'required|string|max:255',
+            'email'         => 'required|email|unique:users,email',
+            'phone'         => 'nullable|string|max:20',
+            'gender'        => 'required|in:male,female,other',
+            'joining_date'  => 'required|date',
+            'qualification' => 'required|string|max:255',
+            'salary'        => 'required|numeric|min:0',
+            'photo'         => 'nullable|image|mimes:jpg,jpeg,png|max:2048',
+        ]);
+        $photoName = null;
+        if ($request->hasFile('photo')) {
+            $photoName = time() . '.' . $request->photo->extension();
+            $request->photo->storeAs('photos', $photoName, 'public');
+        }
+        $user = User::create([
+            'name'          => $request->name,
+            'email'         => $request->email,
+            'password'      => Hash::make('password123'),
+            'phone'         => $request->phone,
+            'gender'        => $request->gender,
+            'date_of_birth' => $request->date_of_birth,
+            'address'       => $request->address,
+            'photo'         => $photoName,
+            'status'        => 'active',
+        ]);
+        $user->assignRole('teacher');
+        $employeeId = 'EMP-' . date('Y') . '-' . str_pad(Teacher::count() + 1, 3, '0', STR_PAD_LEFT);
+        Teacher::create([
+            'user_id'         => $user->id,
+            'employee_id'     => $employeeId,
+            'joining_date'    => $request->joining_date,
+            'qualification'   => $request->qualification,
+            'specialization'  => $request->specialization,
+            'salary'          => $request->salary,
+            'status'          => 'active',
+        ]);
+        return redirect()->route('dashboard.teachers.index')
+            ->with('success', 'Teacher added successfully! Default password: password123');
+    }
+
+    public function show(Teacher $teacher) {
+        $teacher->load('user', 'classes');
+        return view('teachers.show', compact('teacher'));
+    }
+
+    public function edit(Teacher $teacher) {
+        $teacher->load('user');
+        return view('teachers.edit', compact('teacher'));
+    }
+
+    public function update(Request $request, Teacher $teacher) {
+        $request->validate([
+            'name'         => 'required|string|max:255',
+            'email'        => 'required|email|unique:users,email,' . $teacher->user_id,
+            'qualification'=> 'required|string|max:255',
+            'salary'       => 'required|numeric|min:0',
+        ]);
+        if ($request->hasFile('photo')) {
+            if ($teacher->user->photo) {
+                Storage::disk('public')->delete('photos/' . $teacher->user->photo);
+            }
+            $photoName = time() . '.' . $request->photo->extension();
+            $request->photo->storeAs('photos', $photoName, 'public');
+            $teacher->user->update(['photo' => $photoName]);
+        }
+        $teacher->user->update([
+            'name'    => $request->name,
+            'email'   => $request->email,
+            'phone'   => $request->phone,
+            'gender'  => $request->gender,
+            'address' => $request->address,
+        ]);
+        $teacher->update([
+            'joining_date'   => $request->joining_date,
+            'qualification'  => $request->qualification,
+            'specialization' => $request->specialization,
+            'salary'         => $request->salary,
+            'status'         => $request->status,
+        ]);
+        return redirect()->route('dashboard.teachers.index')->with('success', 'Teacher updated successfully!');
+    }
+
+    public function destroy(Teacher $teacher) {
+        if ($teacher->user->photo) {
+            Storage::disk('public')->delete('photos/' . $teacher->user->photo);
+        }
+        $teacher->user->delete();
+        if (request()->ajax()) {
+            return response()->json(['success' => true]);
+        }
+        return redirect()->route('dashboard.teachers.index')
+            ->with('success', 'Teacher deleted successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\UserController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\UserController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\UserController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
+use Spatie\Permission\Models\Role;
+
+class UserController extends Controller {
+    public function index() {
+        $users = User::with('roles')->latest()->paginate(15);
+        return view('users.index', compact('users'));
+    }
+
+    public function create() {
+        $roles = Role::all();
+        return view('users.create', compact('roles'));
+    }
+
+    public function store(Request $request) {
+        $request->validate([
+            'name'     => 'required|string|max:255',
+            'email'    => 'required|email|unique:users,email',
+            'password' => 'required|min:8',
+            'role'     => 'required',
+        ]);
+        $user = User::create([
+            'name'     => $request->name,
+            'email'    => $request->email,
+            'password' => Hash::make($request->password),
+            'phone'    => $request->phone,
+            'gender'   => $request->gender,
+            'status'   => 'active',
+        ]);
+        $user->assignRole($request->role);
+        return redirect()->route('dashboard.users.index')
+            ->with('success', 'User created successfully! Password: ' . $request->password);
+    }
+
+    public function show(User $user) {
+        return redirect()->route('dashboard.users.edit', $user);
+    }
+
+    public function edit(User $user) {
+        $roles = Role::all();
+        return view('users.edit', compact('user', 'roles'));
+    }
+
+    public function update(Request $request, User $user) {
+        $request->validate([
+            'name'  => 'required|string|max:255',
+            'email' => 'required|email|unique:users,email,' . $user->id,
+        ]);
+        $user->update([
+            'name'   => $request->name,
+            'email'  => $request->email,
+            'phone'  => $request->phone,
+            'status' => $request->status,
+        ]);
+        if ($request->filled('password')) {
+            $user->update(['password' => Hash::make($request->password)]);
+        }
+        if ($request->filled('role')) {
+            $user->syncRoles([$request->role]);
+        }
+        return redirect()->route('dashboard.users.index')
+            ->with('success', 'User updated successfully!');
+    }
+
+    public function destroy(User $user) {
+        if (auth()->id() === $user->id) {
+            if (request()->ajax()) {
+                return response()->json(['success' => false, 'message' => 'Cannot delete your own account!'], 403);
+            }
+            return redirect()->back()->with('error', 'You cannot delete your own account!');
+        }
+
+        $user->roles()->detach();
+        $user->delete();
+
+        if (request()->ajax()) return response()->json(['success' => true]);
+        return redirect()->route('dashboard.users.index')->with('success', 'User deleted successfully!');
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGen\LeadController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGen\LeadController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGen\LeadController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGen;
+
+use App\Http\Controllers\Controller;
+use App\Jobs\PlaceLeadCall;
+use App\Jobs\SendLeadWhatsApp;
+use App\Models\Lead;
+use App\Models\LeadScript;
+use App\Models\Message;
+use App\Services\LeadGen\Phone;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+
+class LeadController extends Controller
+{
+    public function index(Request $request)
+    {
+        $query = Lead::query()->latest('updated_at');
+
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+        if ($request->filled('source')) {
+            $query->where('source', $request->source);
+        } else {
+            $query->where('source', '!=', 'parent'); // enrolled families are not prospects
+        }
+        if ($request->boolean('needs_human')) {
+            $query->where('needs_human', true);
+        }
+        if ($request->filled('q')) {
+            $q = $request->q;
+            $query->where(function ($w) use ($q) {
+                $w->where('name', 'like', "%{$q}%")
+                  ->orWhere('phone', 'like', '%' . preg_replace('/\D+/', '', $q) . '%')
+                  ->orWhere('student_name', 'like', "%{$q}%");
+            });
+        }
+
+        return view('leadgen.leads.index', [
+            'leads'    => $query->paginate(20)->withQueryString(),
+            'whatsapp' => LeadScript::where('channel', 'whatsapp')->get(),
+            'calls'    => LeadScript::where('channel', 'call')->get(),
+        ]);
+    }
+
+    public function create()
+    {
+        return view('leadgen.leads.form', ['lead' => new Lead(['status' => 'new', 'consent' => true, 'ai_enabled' => true])]);
+    }
+
+    public function store(Request $request)
+    {
+        $data = $this->validated($request);
+        $data['phone']  = Phone::normalize($data['phone']);
+        if (!$data['phone']) {
+            return back()->withInput()->withErrors(['phone' => 'Enter a valid phone number.']);
+        }
+        if (Lead::where('phone', $data['phone'])->exists()) {
+            return back()->withInput()->withErrors(['phone' => 'A lead with this phone number already exists.']);
+        }
+        $lead = Lead::create($data + ['source' => 'manual']);
+
+        return redirect()->route('dashboard.leadgen.leads.show', $lead)->with('success', 'Lead added.');
+    }
+
+    public function show(Lead $lead)
+    {
+        return view('leadgen.leads.show', [
+            'lead'     => $lead,
+            'messages' => $lead->messages()->orderBy('id')->get(),
+            'whatsapp' => LeadScript::where('channel', 'whatsapp')->get(),
+            'calls'    => LeadScript::where('channel', 'call')->get(),
+        ]);
+    }
+
+    public function edit(Lead $lead)
+    {
+        return view('leadgen.leads.form', compact('lead'));
+    }
+
+    public function update(Request $request, Lead $lead)
+    {
+        $data  = $this->validated($request);
+        $phone = Phone::normalize($data['phone']);
+        if (!$phone) {
+            return back()->withInput()->withErrors(['phone' => 'Enter a valid phone number.']);
+        }
+        if (Lead::where('phone', $phone)->where('id', '!=', $lead->id)->exists()) {
+            return back()->withInput()->withErrors(['phone' => 'Another lead already uses this phone number.']);
+        }
+        $data['phone'] = $phone;
+        $lead->update($data);
+
+        return redirect()->route('dashboard.leadgen.leads.show', $lead)->with('success', 'Lead updated.');
+    }
+
+    public function destroy(Lead $lead)
+    {
+        $lead->delete();
+        return redirect()->route('dashboard.leadgen.leads.index')->with('success', 'Lead deleted.');
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    /** Staff sends a manual WhatsApp message (pauses the AI for this lead). */
+    public function sendMessage(Request $request, Lead $lead)
+    {
+        $request->validate(['text' => 'required|string|max:2000']);
+        if (!$lead->canBeContacted()) {
+            return back()->with('error', 'This lead has opted out or has no consent to be contacted.');
+        }
+
+        $lead->update(['ai_enabled' => false, 'needs_human' => false]);
+        SendLeadWhatsApp::dispatch($lead->id, $request->text);
+
+        return back()->with('success', 'Message queued. AI replies are paused for this lead — turn them back on whenever you like.');
+    }
+
+    public function call(Request $request, Lead $lead)
+    {
+        if (!$lead->canBeContacted()) {
+            return back()->with('error', 'This lead has opted out or has no consent to be contacted.');
+        }
+        PlaceLeadCall::dispatch($lead->id, $request->integer('script_id') ?: null);
+
+        return back()->with('success', 'AI call queued. The transcript will appear here when the call ends.');
+    }
+
+    public function toggleAi(Lead $lead)
+    {
+        $lead->update(['ai_enabled' => !$lead->ai_enabled, 'needs_human' => false]);
+        return back()->with('success', $lead->ai_enabled ? 'AI replies turned on.' : 'AI replies turned off — you are handling this chat.');
+    }
+
+    public function resolveHandoff(Lead $lead)
+    {
+        $lead->update(['needs_human' => false]);
+        return back()->with('success', 'Marked as handled.');
+    }
+
+    /** Select leads in the list → send WhatsApp / place AI calls. */
+    public function bulk(Request $request)
+    {
+        $request->validate([
+            'ids'       => 'required|array|min:1',
+            'ids.*'     => 'integer',
+            'action'    => ['required', Rule::in(['whatsapp', 'call'])],
+            'script_id' => 'nullable|integer',
+        ]);
+
+        $leads = Lead::whereIn('id', $request->ids)->get();
+        $queued = 0;
+        $skipped = 0;
+
+        foreach ($leads as $lead) {
+            if (!$lead->canBeContacted()) {
+                $skipped++;
+                continue;
+            }
+            // Space messages out so we do not burst the providers
+            $delay = now()->addSeconds($queued * ($request->action === 'call' ? 30 : 4));
+            if ($request->action === 'whatsapp') {
+                SendLeadWhatsApp::dispatch($lead->id, null, $request->integer('script_id') ?: null)->delay($delay);
+            } else {
+                PlaceLeadCall::dispatch($lead->id, $request->integer('script_id') ?: null)->delay($delay);
+            }
+            $queued++;
+        }
+
+        $msg = "{$queued} " . ($request->action === 'call' ? 'call(s)' : 'message(s)') . ' queued.';
+        if ($skipped) {
+            $msg .= " {$skipped} skipped (opted out / no consent).";
+        }
+        return back()->with('success', $msg);
+    }
+
+    // ---------------------------------------------------------------- import
+
+    public function importForm()
+    {
+        return view('leadgen.import', [
+            'pending' => Message::where('subject', 'like', 'Admission Application%')->count(),
+        ]);
+    }
+
+    public function template()
+    {
+        $csv = "name,phone,email,student_name,class,notes\nRahul Sharma,9876543210,rahul@example.com,Aarav Sharma,Class 5,Found us via Instagram\n";
+        return response($csv, 200, [
+            'Content-Type'        => 'text/csv',
+            'Content-Disposition' => 'attachment; filename="leads-template.csv"',
+        ]);
+    }
+
+    public function import(Request $request)
+    {
+        $request->validate([
+            'file'    => 'required|file|mimes:xlsx,xls,csv,txt|max:5120',
+            'consent' => 'accepted',
+        ], ['consent.accepted' => 'Please confirm these contacts have agreed to be contacted.']);
+
+        $sheet = IOFactory::load($request->file('file')->getRealPath())->getActiveSheet();
+        $rows  = $sheet->toArray(null, true, true, false);
+        if (count($rows) < 2) {
+            return back()->with('error', 'The file has no data rows.');
+        }
+
+        // Map header names (case-insensitive, flexible)
+        $aliases = [
+            'name'           => ['name', 'parent', 'parent_name', 'parent name', 'contact', 'full name'],
+            'phone'          => ['phone', 'mobile', 'number', 'phone number', 'mobile number', 'whatsapp', 'contact number'],
+            'email'          => ['email', 'e-mail', 'email address'],
+            'student_name'   => ['student_name', 'student', 'student name', 'child', 'child name'],
+            'class_interest' => ['class', 'grade', 'class_interest', 'class interest', 'admission for'],
+            'notes'          => ['notes', 'note', 'remarks', 'comment', 'comments'],
+        ];
+        $header = array_map(fn ($h) => strtolower(trim((string) $h)), $rows[0]);
+        $map = [];
+        foreach ($aliases as $field => $names) {
+            foreach ($header as $i => $h) {
+                if (in_array($h, $names, true)) {
+                    $map[$field] = $i;
+                    break;
+                }
+            }
+        }
+        if (!isset($map['phone'])) {
+            return back()->with('error', 'Could not find a "phone" column. Download the template to see the expected headers.');
+        }
+
+        $created = $duplicates = $invalid = 0;
+        foreach (array_slice($rows, 1) as $row) {
+            $get   = fn ($f) => isset($map[$f]) ? trim((string) ($row[$map[$f]] ?? '')) : '';
+            // Excel often turns phone numbers into floats like 9.8765E+9
+            $raw   = $get('phone');
+            if (is_numeric($raw) && stripos($raw, 'e') !== false) {
+                $raw = number_format((float) $raw, 0, '', '');
+            }
+            if ($raw === '') {
+                continue;
+            }
+            $phone = Phone::normalize($raw);
+            if (!$phone) {
+                $invalid++;
+                continue;
+            }
+            if (Lead::where('phone', $phone)->exists()) {
+                $duplicates++;
+                continue;
+            }
+            Lead::create([
+                'name'           => $get('name') ?: ('+' . $phone),
+                'phone'          => $phone,
+                'email'          => $get('email') ?: null,
+                'student_name'   => $get('student_name') ?: null,
+                'class_interest' => $get('class_interest') ?: null,
+                'notes'          => $get('notes') ?: null,
+                'source'         => 'excel',
+                'consent'        => true,
+            ]);
+            $created++;
+        }
+
+        return redirect()->route('dashboard.leadgen.leads.index')
+            ->with('success', "Import finished: {$created} added, {$duplicates} duplicate(s) skipped, {$invalid} invalid number(s) skipped.");
+    }
+
+    /** Turn old website admission enquiries (Messages) into leads. */
+    public function syncAdmissions()
+    {
+        $created = 0;
+        Message::where('subject', 'like', 'Admission Application%')->each(function (Message $m) use (&$created) {
+            $phone = Phone::normalize($m->phone);
+            if (!$phone || Lead::where('phone', $phone)->exists()) {
+                return;
+            }
+            preg_match('/Student Name:\s*(.+)/', (string) $m->message, $sn);
+            $class = trim(str_replace('Admission Application', '', (string) $m->subject), " —-");
+            Lead::create([
+                'name'           => $m->name,
+                'phone'          => $phone,
+                'email'          => $m->email,
+                'student_name'   => isset($sn[1]) ? trim($sn[1]) : null,
+                'class_interest' => $class ?: null,
+                'source'         => 'admission_form',
+                'consent'        => true,
+                'message_id'     => $m->id,
+            ]);
+            $created++;
+        });
+
+        return back()->with('success', "{$created} admission enquiry(ies) imported as leads.");
+    }
+
+    protected function validated(Request $request): array
+    {
+        $data = $request->validate([
+            'name'              => 'required|string|max:255',
+            'phone'             => 'required|string|max:25',
+            'email'             => 'nullable|email|max:255',
+            'student_name'      => 'nullable|string|max:255',
+            'class_interest'    => 'nullable|string|max:255',
+            'status'            => ['required', Rule::in(array_keys(Lead::STATUSES))],
+            'notes'             => 'nullable|string|max:5000',
+            'next_follow_up_at' => 'nullable|date',
+        ]);
+        $data['consent']    = $request->boolean('consent');
+        $data['ai_enabled'] = $request->boolean('ai_enabled');
+        return $data;
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGen\LeadGenController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGen\LeadGenController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGen\LeadGenController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGen;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead;
+use App\Models\LeadMessage;
+use App\Models\LeadScript;
+use App\Models\Setting;
+use App\Services\LeadGen\AiAgent;
+use App\Services\LeadGen\StudentLookup;
+use App\Services\LeadGen\VoiceService;
+use App\Services\LeadGen\WhatsAppService;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+class LeadGenController extends Controller
+{
+    public function overview()
+    {
+        $prospects = Lead::where('source', '!=', 'parent');
+
+        $byStatus = (clone $prospects)->selectRaw('status, COUNT(*) as c')->groupBy('status')->pluck('c', 'status');
+        $total    = (int) $byStatus->sum();
+        $enrolled = (int) ($byStatus['enrolled'] ?? 0);
+
+        return view('leadgen.overview', [
+            'total'       => $total,
+            'byStatus'    => $byStatus,
+            'conversion'  => $total > 0 ? round($enrolled / $total * 100, 1) : 0,
+            'needsHuman'  => Lead::where('needs_human', true)->orderByDesc('updated_at')->limit(8)->get(),
+            'newThisWeek' => (clone $prospects)->where('created_at', '>=', now()->subDays(7))->count(),
+            'waToday'     => LeadMessage::where('channel', 'whatsapp')->where('created_at', '>=', today())->count(),
+            'callsToday'  => LeadMessage::where('channel', 'call')->where('created_at', '>=', today())->count(),
+            'recent'      => LeadMessage::with('lead')->latest('id')->limit(10)->get(),
+            'bySource'    => (clone $prospects)->selectRaw('source, COUNT(*) as c')->groupBy('source')->pluck('c', 'source'),
+        ]);
+    }
+
+    // ---------------------------------------------------------------- scripts
+
+    public function scripts()
+    {
+        return view('leadgen.scripts', ['scripts' => LeadScript::orderBy('channel')->orderByDesc('is_default')->get()]);
+    }
+
+    public function storeScript(Request $request)
+    {
+        $data = $this->scriptData($request);
+        $script = LeadScript::create($data);
+        $this->singleDefault($script);
+        return back()->with('success', 'Script saved.');
+    }
+
+    public function updateScript(Request $request, LeadScript $script)
+    {
+        $script->update($this->scriptData($request));
+        $this->singleDefault($script);
+        return back()->with('success', 'Script updated.');
+    }
+
+    public function destroyScript(LeadScript $script)
+    {
+        $script->delete();
+        return back()->with('success', 'Script deleted.');
+    }
+
+    protected function scriptData(Request $request): array
+    {
+        $data = $request->validate([
+            'name'    => 'required|string|max:255',
+            'channel' => ['required', Rule::in(['whatsapp', 'call'])],
+            'content' => 'required|string|max:5000',
+        ]);
+        $data['is_default'] = $request->boolean('is_default');
+        return $data;
+    }
+
+    protected function singleDefault(LeadScript $script): void
+    {
+        if ($script->is_default) {
+            LeadScript::where('channel', $script->channel)->where('id', '!=', $script->id)->update(['is_default' => false]);
+        }
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    public function settings()
+    {
+        return view('leadgen.settings', [
+            'settings' => Setting::where('key', 'like', 'leadgen_%')->pluck('value', 'key'),
+            'checks'   => [
+                'AI (Claude API key)' => app(AiAgent::class)->configured(),
+                'WhatsApp Cloud API'  => (bool) app(WhatsAppService::class)->configured(),
+                'WhatsApp webhook secret' => (bool) config('leadgen.whatsapp.app_secret') && (bool) config('leadgen.whatsapp.verify_token'),
+                'WhatsApp first-contact template' => (bool) config('leadgen.whatsapp.template_name'),
+                'Voice calling (Vapi)' => app(VoiceService::class)->configured(),
+                'Voice webhook secret' => (bool) config('leadgen.voice.webhook_secret'),
+            ],
+        ]);
+    }
+
+    public function saveSettings(Request $request)
+    {
+        $request->validate([
+            'leadgen_agent_name'         => 'required|string|max:60',
+            'leadgen_knowledge'          => 'nullable|string|max:12000',
+            'leadgen_instructions'       => 'nullable|string|max:4000',
+            'leadgen_call_first_message' => 'nullable|string|max:500',
+        ]);
+
+        $values = [
+            'leadgen_agent_name'         => $request->leadgen_agent_name,
+            'leadgen_knowledge'          => $request->leadgen_knowledge,
+            'leadgen_instructions'       => $request->leadgen_instructions,
+            'leadgen_call_first_message' => $request->leadgen_call_first_message,
+            'leadgen_enabled'            => $request->boolean('leadgen_enabled') ? '1' : '0',
+            'leadgen_auto_welcome'       => $request->boolean('leadgen_auto_welcome') ? '1' : '0',
+            'leadgen_auto_followup'      => $request->boolean('leadgen_auto_followup') ? '1' : '0',
+        ];
+        foreach ($values as $key => $value) {
+            Setting::updateOrCreate(['key' => $key], ['value' => $value]);
+        }
+
+        return back()->with('success', 'AI settings saved.');
+    }
+
+    // ---------------------------------------------------------------- sandbox
+
+    /** Test the AI from the browser without using WhatsApp. */
+    public function sandbox()
+    {
+        return view('leadgen.sandbox', ['configured' => app(AiAgent::class)->configured()]);
+    }
+
+    public function sandboxSend(Request $request, AiAgent $ai)
+    {
+        $request->validate([
+            'messages'           => 'required|array|min:1|max:40',
+            'messages.*.role'    => ['required', Rule::in(['user', 'assistant'])],
+            'messages.*.content' => 'required|string|max:2000',
+            'phone'              => 'nullable|string|max:25',
+        ]);
+
+        if (!$ai->configured()) {
+            return response()->json(['error' => 'ANTHROPIC_API_KEY is not set in .env'], 422);
+        }
+
+        // Unsaved lead: tools that write to the database do nothing in test mode.
+        $lead = new Lead([
+            'name'   => 'Test Contact',
+            'phone'  => preg_replace('/\D+/', '', (string) $request->phone) ?: '0000000000',
+            'source' => 'sandbox',
+        ]);
+
+        $reply = $ai->reply($lead, $request->messages);
+        if ($reply === null) {
+            return response()->json(['error' => 'The AI did not return an answer. Check storage/logs/laravel.log.'], 502);
+        }
+
+        $verified = $request->filled('phone')
+            ? StudentLookup::forPhone($request->phone)->map(fn ($s) => ($s->user->name ?? 'Student') . ' (' . ($s->class->name ?? '?') . ')')->values()
+            : collect();
+
+        return response()->json(['reply' => $reply, 'verified' => $verified]);
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\CallController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\CallController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\CallController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Models\Fee;
+use App\Models\Lead\{LeadCall, LeadCallScript, LeadGuardian};
+use App\Models\Student;
+use App\Services\LeadAgent\{LeadSettings, ScriptRenderer, TwilioClient};
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\URL;
+
+class CallController extends Controller {
+    public function index() {
+        $calls   = LeadCall::with('student.user', 'script', 'guardian')->latest()->paginate(15);
+        $scripts = LeadCallScript::where('is_active', true)->orderBy('name')->get();
+        $students = Student::with('user', 'class', 'section')->where('status', 'active')->get()->sortBy(fn ($s) => $s->user->name ?? '');
+        $twilio = app(TwilioClient::class);
+        return view('lead-generation.calls', [
+            'calls' => $calls, 'scripts' => $scripts, 'students' => $students,
+            'canCall' => $twilio->canCall(),
+            'window' => [LeadSettings::get('call_start'), LeadSettings::get('call_end')],
+        ]);
+    }
+
+    public function store(Request $request, ScriptRenderer $renderer, TwilioClient $twilio) {
+        $data = $request->validate([
+            'script_id'   => 'required|exists:lead_call_scripts,id',
+            'audience'    => 'required|in:selected,fee_due,absent_streak',
+            'student_ids' => 'required_if:audience,selected|array',
+            'student_ids.*' => 'exists:students,id',
+        ]);
+
+        if ($twilio->canCall() && !$this->insideCallWindow()) {
+            return back()->withInput()->with('error', 'Calls can only be placed between ' . LeadSettings::get('call_start') . ' and ' . LeadSettings::get('call_end') . '.');
+        }
+
+        $script = LeadCallScript::findOrFail($data['script_id']);
+        $students = $this->audience($data['audience'], $data['student_ids'] ?? [])->take(50);
+        if ($students->isEmpty()) return back()->withInput()->with('error', 'No students match this audience.');
+
+        $placed = 0; $queued = 0; $skipped = 0;
+        URL::forceRootUrl(rtrim(config('app.url'), '/'));
+        try {
+            foreach ($students as $student) {
+                $guardian = LeadGuardian::where('student_id', $student->id)->where('is_active', true)->orderBy('id')->first();
+                if (!$guardian) {
+                    LeadCall::create(['script_id' => $script->id, 'student_id' => $student->id, 'phone' => '-', 'status' => 'skipped',
+                        'note' => 'No parent phone saved', 'created_by' => auth()->id()]);
+                    $skipped++; continue;
+                }
+                // avoid double-calling within 10 minutes
+                if (LeadCall::where('student_id', $student->id)->where('script_id', $script->id)->where('created_at', '>=', now()->subMinutes(10))
+                    ->whereIn('status', ['queued', 'calling'])->exists()) { $skipped++; continue; }
+
+                $call = LeadCall::create([
+                    'script_id' => $script->id, 'student_id' => $student->id, 'guardian_id' => $guardian->id,
+                    'phone' => $guardian->phone, 'status' => 'queued', 'created_by' => auth()->id(),
+                    'script_text' => $renderer->render($script, $student, $guardian),
+                ]);
+
+                if (!$twilio->canCall()) {
+                    $call->update(['note' => 'Phone provider not configured - use Console > Play script to rehearse.']);
+                    $queued++; continue;
+                }
+                try {
+                    $sid = $twilio->call($guardian->phone,
+                        URL::signedRoute('lead.webhook.outbound', ['call' => $call->id]),
+                        route('lead.webhook.voice-status', ['call' => $call->id]));
+                    $call->update(['status' => 'calling', 'provider_sid' => $sid]);
+                    $placed++;
+                } catch (\Throwable $e) {
+                    $call->update(['status' => 'failed', 'note' => mb_substr($e->getMessage(), 0, 250)]);
+                }
+            }
+        } finally {
+            URL::forceRootUrl(null);
+        }
+
+        $msg = "Calls placed: {$placed}" . ($queued ? ", saved without dialing: {$queued}" : '') . ($skipped ? ", skipped: {$skipped}" : '') . '.';
+        return redirect()->route('dashboard.lead.calls.index')->with($placed || $queued ? 'success' : 'error', $msg);
+    }
+
+    private function audience(string $type, array $ids) {
+        $q = Student::with(['user', 'class', 'section'])->where('status', 'active');
+        if ($type === 'selected') return $q->whereIn('id', $ids)->get();
+        if ($type === 'fee_due') {
+            $ids = Fee::whereRaw('(amount - discount + fine - paid_amount) > 0.009')->pluck('student_id')->unique();
+            return $q->whereIn('id', $ids)->get();
+        }
+        // absent_streak: latest recorded day is absent
+        $svc = app(\App\Services\LeadAgent\StudentDataService::class);
+        return $q->get()->filter(fn ($s) => $svc->attendance($s)['absent_streak'] >= 2)->values();
+    }
+
+    private function insideCallWindow(): bool {
+        $now = now()->format('H:i');
+        return $now >= LeadSettings::get('call_start', '09:00') && $now <= LeadSettings::get('call_end', '19:00');
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\ConsoleController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\ConsoleController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\ConsoleController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead\{LeadCallScript, LeadGuardian};
+use App\Models\Student;
+use App\Services\LeadAgent\{AgentService, LanguageDetector, LeadSettings, ScriptRenderer};
+use Illuminate\Http\Request;
+
+class ConsoleController extends Controller {
+    public function index() {
+        $guardians = LeadGuardian::with('student.user', 'student.class', 'student.section')->where('is_active', true)->orderBy('phone')->get();
+        $scripts   = LeadCallScript::where('is_active', true)->orderBy('name')->get();
+        $students  = Student::with('user')->where('status', 'active')->get()->sortBy(fn ($s) => $s->user->name ?? '');
+        return view('lead-generation.console', [
+            'guardians' => $guardians, 'scripts' => $scripts, 'students' => $students,
+            'aiActive' => LeadSettings::aiActive(),
+        ]);
+    }
+
+    /** Admin test chat: behaves exactly like a parent messaging from the chosen phone number. */
+    public function send(Request $request, AgentService $agent) {
+        $data = $request->validate([
+            'phone'   => 'required|string|max:30',
+            'message' => 'nullable|string|max:1000',
+            'media'   => 'nullable|in:voice,image',
+            'channel' => 'nullable|in:web,voice',
+        ]);
+        $res = $agent->handle([
+            'phone' => $data['phone'], 'text' => $data['message'] ?? '',
+            'media' => $data['media'] ?? null, 'channel' => $data['channel'] ?? 'web',
+        ]);
+        return response()->json([
+            'reply' => $res['reply'], 'status' => $res['status'],
+            'language' => LanguageDetector::label($res['language'] ?? 'en'),
+            'topics' => $res['topics'] ?? [],
+        ]);
+    }
+
+    /** Render a call script for one student (for the "Play script" button). */
+    public function preview(Request $request, ScriptRenderer $renderer) {
+        $data = $request->validate(['script_id' => 'required|exists:lead_call_scripts,id', 'student_id' => 'required|exists:students,id']);
+        $script  = LeadCallScript::findOrFail($data['script_id']);
+        $student = Student::with(['user', 'class', 'section'])->findOrFail($data['student_id']);
+        $guardian = LeadGuardian::where('student_id', $student->id)->where('is_active', true)->first();
+        return response()->json(['text' => $renderer->render($script, $student, $guardian), 'language' => $script->language]);
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\GuardianController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\GuardianController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\GuardianController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead\LeadGuardian;
+use App\Models\Student;
+use App\Services\LeadAgent\PhoneNormalizer;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+class GuardianController extends Controller {
+    public function index(Request $request) {
+        $q = LeadGuardian::with('student.user', 'student.class', 'student.section');
+        if ($s = trim((string) $request->search)) {
+            $q->where(fn ($w) => $w->where('name', 'like', "%$s%")->orWhere('phone', 'like', '%' . preg_replace('/\D+/', '', $s) . '%')
+                ->orWhereHas('student.user', fn ($u) => $u->where('name', 'like', "%$s%")));
+        }
+        $guardians = $q->latest()->paginate(15)->withQueryString();
+        $students  = Student::with('user', 'class', 'section')->where('status', 'active')->get()->sortBy(fn ($s) => $s->user->name ?? '');
+        $edit = $request->edit ? LeadGuardian::find($request->edit) : null;
+
+        // phones shared by several children (the agent will ask "which child?")
+        $multi = LeadGuardian::selectRaw('phone, count(*) c')->where('is_active', true)->groupBy('phone')->having('c', '>', 1)->pluck('c', 'phone');
+        return view('lead-generation.guardians', compact('guardians', 'students', 'edit', 'multi'));
+    }
+
+    public function store(Request $request) {
+        $data = $this->validated($request);
+        $exists = LeadGuardian::where('student_id', $data['student_id'])->where('phone', PhoneNormalizer::normalize($data['phone']))->exists();
+        if ($exists) return back()->withInput()->with('error', 'This phone number is already saved for that student.');
+        LeadGuardian::create($data + ['is_active' => true]);
+        return redirect()->route('dashboard.lead.guardians.index')->with('success', 'Parent contact saved.');
+    }
+
+    public function update(Request $request, LeadGuardian $guardian) {
+        $guardian->update($this->validated($request) + ['is_active' => $request->boolean('is_active')]);
+        return redirect()->route('dashboard.lead.guardians.index')->with('success', 'Parent contact updated.');
+    }
+
+    public function destroy(LeadGuardian $guardian) {
+        $guardian->delete();
+        return back()->with('success', 'Parent contact removed.');
+    }
+
+    /** CSV: admission_number,parent_name,relation,phone,language */
+    public function import(Request $request) {
+        $request->validate(['file' => 'required|file|mimes:csv,txt|max:2048']);
+        $h = fopen($request->file('file')->getRealPath(), 'r');
+        $added = 0; $skipped = [];
+        $first = true;
+        while (($row = fgetcsv($h)) !== false) {
+            if ($first) { $first = false; if (!preg_match('/\d{6,}/', implode('', $row))) continue; }
+            [$adm, $name, $rel, $phone, $lang] = array_pad(array_map('trim', $row), 5, null);
+            $student = $adm ? Student::where('admission_number', $adm)->orWhere('roll_number', $adm)->first() : null;
+            $norm = PhoneNormalizer::normalize($phone);
+            if (!$student || !$norm || !$name) { $skipped[] = $adm ?: '(blank)'; continue; }
+            $lang = in_array($lang, ['hi', 'hinglish', 'en'], true) ? $lang : 'hinglish';
+            LeadGuardian::updateOrCreate(['student_id' => $student->id, 'phone' => $norm],
+                ['name' => $name, 'relation' => $rel ?: 'Parent', 'preferred_language' => $lang, 'is_active' => true]);
+            $added++;
+        }
+        fclose($h);
+        $msg = "Imported {$added} contact(s)." . ($skipped ? ' Skipped ' . count($skipped) . ' row(s): ' . implode(', ', array_slice($skipped, 0, 8)) : '');
+        return back()->with($added ? 'success' : 'error', $msg);
+    }
+
+    private function validated(Request $request): array {
+        $data = $request->validate([
+            'student_id' => 'required|exists:students,id',
+            'name'       => 'required|string|max:120',
+            'relation'   => 'nullable|string|max:40',
+            'phone'      => ['required', 'string', 'max:25', function ($a, $v, $fail) {
+                if (!PhoneNormalizer::normalize($v)) $fail('Enter a valid phone number.');
+            }],
+            'preferred_language' => ['required', Rule::in(['hi', 'hinglish', 'en'])],
+        ]);
+        $data['relation'] = $data['relation'] ?: 'Parent';
+        return $data;
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\LogController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\LogController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\LogController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead\{LeadAuthAttempt, LeadOwnerAlert, LeadQueryLog};
+use Illuminate\Http\Request;
+
+class LogController extends Controller {
+    public function index(Request $request) {
+        $tab = $request->tab === 'alerts' ? 'alerts' : ($request->tab === 'blocked' ? 'blocked' : 'queries');
+
+        $logs = LeadQueryLog::with('student.user')
+            ->when($request->status, fn ($q, $v) => $q->where('status', $v))
+            ->when($request->channel, fn ($q, $v) => $q->where('channel', $v))
+            ->when($request->search, fn ($q, $v) => $q->where(fn ($w) => $w->where('phone', 'like', "%$v%")->orWhere('question', 'like', "%$v%")->orWhere('reply', 'like', "%$v%")))
+            ->latest()->paginate(20, ['*'], 'lp')->withQueryString();
+
+        $alerts  = LeadOwnerAlert::latest()->paginate(15, ['*'], 'ap')->withQueryString();
+        $blocked = LeadAuthAttempt::where('blocked_until', '>', now())->orderByDesc('blocked_until')->get();
+        $newAlerts = LeadOwnerAlert::where('status', 'new')->count();
+        return view('lead-generation.logs', compact('tab', 'logs', 'alerts', 'blocked', 'newAlerts'));
+    }
+
+    public function handleAlert(LeadOwnerAlert $alert) {
+        $alert->update(['status' => $alert->status === 'new' ? 'handled' : 'new']);
+        return back()->with('success', 'Alert updated.');
+    }
+
+    public function unblock(LeadAuthAttempt $attempt) {
+        $attempt->delete();
+        return back()->with('success', 'Number unblocked.');
+    }
+
+    public function export(Request $request) {
+        $name = 'query_log_' . now()->format('Ymd_His') . '.csv';
+        return response()->streamDownload(function () {
+            $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF");
+            fputcsv($out, ['Time', 'Phone', 'Student', 'Channel', 'Language', 'Intent', 'Status', 'Question', 'Reply', 'Error']);
+            LeadQueryLog::with('student.user')->orderBy('id')->chunk(500, function ($rows) use ($out) {
+                foreach ($rows as $r) {
+                    fputcsv($out, [$r->created_at, $r->phone, $r->student->user->name ?? '', $r->channel, $r->language, $r->intent, $r->status, $r->question, $r->reply, $r->error]);
+                }
+            });
+            fclose($out);
+        }, $name, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\OverviewController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\OverviewController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\OverviewController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead\{LeadAuthAttempt, LeadCall, LeadGuardian, LeadOwnerAlert, LeadQueryLog};
+use App\Services\LeadAgent\{LeadSettings, TwilioClient};
+
+class OverviewController extends Controller {
+    public function index(TwilioClient $twilio) {
+        $stats = [
+            'guardians'   => LeadGuardian::where('is_active', true)->count(),
+            'queries'     => LeadQueryLog::whereDate('created_at', today())->count(),
+            'errors'      => LeadQueryLog::whereDate('created_at', today())->where('status', 'error')->count(),
+            'blocked'     => LeadAuthAttempt::where('blocked_until', '>', now())->count(),
+            'alerts'      => LeadOwnerAlert::where('status', 'new')->count(),
+            'calls'       => LeadCall::whereDate('created_at', today())->count(),
+        ];
+        $byStatus = LeadQueryLog::selectRaw('status, count(*) as c')->whereDate('created_at', '>=', now()->subDays(7))->groupBy('status')->pluck('c', 'status');
+        $recent   = LeadQueryLog::with('student.user')->latest()->limit(8)->get();
+        $alerts   = LeadOwnerAlert::where('status', 'new')->latest()->limit(5)->get();
+
+        $integrations = [
+            'ai'      => LeadSettings::aiActive(),
+            'twilio'  => $twilio->configured(),
+            'calls'   => $twilio->canCall(),
+            'owner'   => (bool) LeadSettings::get('owner_phone'),
+        ];
+        $webhooks = [
+            'WhatsApp (incoming message)' => url('/webhooks/lead/whatsapp'),
+            'Voice (incoming call)'       => url('/webhooks/lead/voice/incoming'),
+        ];
+        return view('lead-generation.overview', compact('stats', 'byStatus', 'recent', 'alerts', 'integrations', 'webhooks'));
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\ScriptController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\ScriptController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\ScriptController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead\LeadCallScript;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+class ScriptController extends Controller {
+    public function index(Request $request) {
+        $scripts = LeadCallScript::latest()->get();
+        $edit = $request->edit ? LeadCallScript::find($request->edit) : null;
+        return view('lead-generation.scripts', ['scripts' => $scripts, 'edit' => $edit, 'placeholders' => LeadCallScript::PLACEHOLDERS]);
+    }
+
+    public function store(Request $request) {
+        LeadCallScript::create($this->validated($request) + ['is_active' => true]);
+        return redirect()->route('dashboard.lead.scripts.index')->with('success', 'Call script saved.');
+    }
+
+    public function update(Request $request, LeadCallScript $script) {
+        $script->update($this->validated($request) + ['is_active' => $request->boolean('is_active')]);
+        return redirect()->route('dashboard.lead.scripts.index')->with('success', 'Call script updated.');
+    }
+
+    public function destroy(LeadCallScript $script) {
+        $script->delete();
+        return back()->with('success', 'Call script deleted.');
+    }
+
+    public function samples() {
+        $samples = [
+            ['Fee reminder (Hinglish)', 'fee_reminder', 'hinglish',
+             "Namaste {parent_name}, main {school_name} se bol raha hoon. {student_name} ki fees mein {due_amount} baaki hai, jiski antim tareekh {due_date} hai. Kripya time par jama kar dein. Dhanyavaad."],
+            ['Absence follow-up (Hinglish)', 'attendance', 'hinglish',
+             "Namaste {parent_name}, {school_name} se call hai. {student_name} lagataar {absent_streak} din se school nahi aaya hai aur uski attendance {attendance_percent} hai. Kya sab theek hai? Kripya jaldi school bhejiye."],
+            ['Parent meeting (English)', 'ptm', 'en',
+             "Hello {parent_name}, this is {school_name}. We would like to invite you to meet {student_name}'s class teacher this week to discuss progress. {student_name} is doing best in {strongest_subject} and could use some support in {weakest_subject}. Thank you."],
+            ['Fee reminder (Hindi)', 'fee_reminder', 'hi',
+             "नमस्ते {parent_name}, मैं {school_name} से बोल रहा हूँ। {student_name} की फीस में {due_amount} बाकी है, जिसकी अंतिम तारीख {due_date} है। कृपया समय पर जमा कर दें। धन्यवाद।"],
+        ];
+        $n = 0;
+        foreach ($samples as [$name, $purpose, $lang, $body]) {
+            if (!LeadCallScript::where('name', $name)->exists()) {
+                LeadCallScript::create(['name' => $name, 'purpose' => $purpose, 'language' => $lang, 'body' => $body, 'is_active' => true]);
+                $n++;
+            }
+        }
+        return back()->with('success', $n ? "{$n} sample script(s) added." : 'Sample scripts already exist.');
+    }
+
+    private function validated(Request $request): array {
+        return $request->validate([
+            'name'     => 'required|string|max:120',
+            'purpose'  => ['required', Rule::in(['general', 'fee_reminder', 'attendance', 'ptm', 'marks'])],
+            'language' => ['required', Rule::in(['hi', 'hinglish', 'en'])],
+            'body'     => 'required|string|max:3000',
+        ]);
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\SettingController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\SettingController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Admin\LeadGeneration\SettingController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Admin\LeadGeneration;
+
+use App\Http\Controllers\Controller;
+use App\Services\LeadAgent\{LeadSettings, TwilioClient};
+use Illuminate\Http\Request;
+
+class SettingController extends Controller {
+    public function index(TwilioClient $twilio) {
+        $values = [];
+        foreach (LeadSettings::KEYS as $k) $values[$k] = LeadSettings::get($k);
+        return view('lead-generation.settings', [
+            'v' => $values, 'aiKey' => (bool) config('leadagent.ai.key'), 'model' => config('leadagent.ai.model'),
+            'twilio' => $twilio->configured(), 'canCall' => $twilio->canCall(),
+            'tz' => config('app.timezone'),
+        ]);
+    }
+
+    public function update(Request $request) {
+        $data = $request->validate([
+            'owner_name' => 'nullable|string|max:80',
+            'owner_phone' => 'nullable|string|max:25',
+            'max_failed_attempts' => 'required|integer|min:1|max:10',
+            'block_minutes' => 'required|integer|min:1|max:1440',
+            'ai_enabled' => 'nullable|in:0,1',
+            'call_start' => ['required', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'call_end' => ['required', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+        ]);
+        $data['ai_enabled'] = $request->boolean('ai_enabled') ? '1' : '0';
+        LeadSettings::save($data);
+        return back()->with('success', 'Lead Generation settings saved.');
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Auth\LoginController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Auth\LoginController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Auth\LoginController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
+use App\Models\User;
+
+class LoginController extends Controller {
+    public function showLogin() {
+        // If already logged in, go to dashboard
+        if (Auth::check()) {
+            return redirect()->route('dashboard.index');
+        }
+        return view('auth.login');
+    }
+
+    public function login(Request $request) {
+        $request->validate([
+            'email'    => 'required|email',
+            'password' => 'required|min:6',
+        ]);
+        $credentials = $request->only('email', 'password');
+        $remember    = $request->boolean('remember');
+        if (Auth::attempt($credentials, $remember)) {
+            $request->session()->regenerate();
+            $user = Auth::user();
+            if ($user->status === 'inactive') {
+                Auth::logout();
+                return back()->withErrors(['email' => 'Your account is inactive. Contact admin.']);
+            }
+            // Always redirect to dashboard
+            return redirect()->intended(route('dashboard.index'))
+                ->with('success', 'Welcome back, ' . $user->name . '!');
+        }
+        return back()->withErrors(['email' => 'Invalid email or password.'])
+                    ->withInput($request->only('email'));
+    }
+    
+    public function showRegister() {
+        if (Auth::check()) {
+            return redirect()->route('dashboard.index');
+        }
+        return view('auth.register');
+    }
+
+    public function register(Request $request) {
+        $request->validate([
+            'name'     => 'required|string|max:255',
+            'email'    => 'required|email|unique:users,email',
+            'password' => 'required|min:8|confirmed',
+            'gender'   => 'nullable|in:male,female,other',
+            'phone'    => 'nullable|string|max:20',
+        ]);
+        $user = User::create([
+            'name'     => $request->name,
+            'email'    => $request->email,
+            'password' => Hash::make($request->password),
+            'phone'    => $request->phone,
+            'gender'   => $request->gender,
+            'status'   => 'inactive', // Needs admin approval
+        ]);
+        // Assign default student role
+        $user->assignRole('student');
+        // Notify admins
+        \App\Models\SystemNotification::notifyAdmins(
+            'New User Registration',
+            $request->name . ' has registered and needs approval',
+            route('dashboard.users.index'),
+            'fas fa-user-plus',
+            '#2563eb'
+        );
+        return redirect()->route('login')
+            ->with('success', 'Registration successful! Please wait for Admin approval before logging in.');
+    }
+
+    public function logout(Request $request) {
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+        return redirect()->route('home');   
+    }
+
+    public function showForgotPassword() {
+        return view('auth.forgot-password');
+    }
+
+    public function sendResetLink(Request $request) {
+        $request->validate(['email' => 'required|email']);
+        $status = Password::sendResetLink($request->only('email'));
+        return $status === Password::RESET_LINK_SENT
+            ? back()->with('success', 'Password reset link sent to your email!')
+            : back()->withErrors(['email' => __($status)]);
+    }
+
+    public function showResetPassword(Request $request, $token) {
+        return view('auth.reset-password', ['token' => $token, 'email' => $request->email]);
+    }
+
+    public function resetPassword(Request $request) {
+        $request->validate([
+            'token'    => 'required',
+            'email'    => 'required|email',
+            'password' => 'required|min:8|confirmed',
+        ]);
+        $status = Password::reset(
+            $request->only('email', 'password', 'password_confirmation', 'token'),
+            function ($user, $password) {
+                $user->forceFill(['password' => Hash::make($password)])->save();
+            }
+        );
+        return $status === Password::PASSWORD_RESET
+            ? redirect()->route('login')->with('success', 'Password reset successfully!')
+            : back()->withErrors(['email' => __($status)]);
+    }
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Public\HomeController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Public\HomeController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Public\HomeController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Public;
+
+use App\Http\Controllers\Controller;
+
+
+class HomeController extends Controller {
+    public function index() {
+       
+        return view('public.home');
+    }
+
+   
+    
+
+   
+}.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Public\LeadWebhookController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Public\LeadWebhookController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Public\LeadWebhookController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Public;
+
+use App\Http\Controllers\Controller;
+use App\Models\Lead\LeadCall;
+use App\Services\LeadAgent\{AgentService, LanguageDetector, ReplyBuilder, TwilioClient};
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\URL;
+
+/** Twilio webhooks: WhatsApp messages, inbound calls and outbound (scripted) calls. */
+class LeadWebhookController extends Controller {
+    public function __construct(private AgentService $agent) {}
+
+    // ---------------- WhatsApp ----------------
+    public function whatsapp(Request $request) {
+        $media = null;
+        if ((int) $request->input('NumMedia', 0) > 0) {
+            $type = strtolower((string) $request->input('MediaContentType0', ''));
+            $media = str_starts_with($type, 'audio') ? 'voice' : (str_starts_with($type, 'image') ? 'image' : 'other');
+        }
+        $res = $this->agent->handle([
+            'phone' => $request->input('From'), 'text' => (string) $request->input('Body', ''),
+            'channel' => 'whatsapp', 'media' => $media,
+        ]);
+        return TwilioClient::twiml('<Message>' . e($res['reply']) . '</Message>');
+    }
+
+    // ---------------- Inbound phone call ----------------
+    public function voiceIncoming(Request $request) {
+        $school = setting('school_name', 'School');
+        $hello = "नमस्ते, {$school} पैरेंट हेल्पलाइन में आपका स्वागत है। कृपया अपना सवाल पूछिए।";
+        return TwilioClient::twiml(TwilioClient::gather(route('lead.webhook.voice-respond'), $hello)
+            . TwilioClient::say('कोई आवाज़ नहीं मिली। धन्यवाद, नमस्ते।') . '<Hangup/>');
+    }
+
+    public function voiceRespond(Request $request) {
+        $speech = trim((string) $request->input('SpeechResult', ''));
+        $action = route('lead.webhook.voice-respond');
+        if ($speech === '') {
+            return TwilioClient::twiml(TwilioClient::gather($action, 'मैं सुन नहीं पाया। कृपया दोबारा बोलिए।')
+                . TwilioClient::say('धन्यवाद, नमस्ते।') . '<Hangup/>');
+        }
+        $res = $this->agent->handle(['phone' => $request->input('From'), 'text' => $speech, 'channel' => 'voice']);
+        $sayLang = ($res['language'] ?? 'hi') === LanguageDetector::EN ? 'en-IN' : 'hi-IN';
+        return TwilioClient::twiml(
+            TwilioClient::say($res['reply'], $sayLang)
+            . TwilioClient::gather($action, ($sayLang === 'en-IN' ? 'Anything else you would like to know?' : 'क्या आप कुछ और जानना चाहेंगे?'), $sayLang)
+            . TwilioClient::say($sayLang === 'en-IN' ? 'Thank you. Goodbye.' : 'धन्यवाद, नमस्ते।') . '<Hangup/>'
+        );
+    }
+
+    // ---------------- Outbound scripted call ----------------
+    public function outbound(Request $request, LeadCall $call) {
+        $call->update(['status' => 'calling']);
+        $lang = $call->script && $call->script->language === 'en' ? 'en-IN' : 'hi-IN';
+        $parts = preg_split('/\n\s*\n/', (string) $call->script_text) ?: [(string) $call->script_text];
+
+        $xml = '';
+        foreach ($parts as $p) {
+            if (trim($p) !== '') $xml .= TwilioClient::say($p, $lang) . '<Pause length="1"/>';
+        }
+        $this->appendTranscript($call, 'AGENT', (string) $call->script_text);
+
+        $prompt = $lang === 'en-IN' ? 'Do you have any question? You can ask me now.' : 'क्या आपका कोई सवाल है? आप अभी पूछ सकते हैं।';
+        $xml .= TwilioClient::gather($this->respondUrl($call, 1), $prompt, $lang)
+            . TwilioClient::say($lang === 'en-IN' ? 'Thank you. Goodbye.' : 'धन्यवाद, नमस्ते।') . '<Hangup/>';
+        return TwilioClient::twiml($xml);
+    }
+
+    public function outboundRespond(Request $request, LeadCall $call) {
+        $lang = $call->script && $call->script->language === 'en' ? 'en-IN' : 'hi-IN';
+        $bye = TwilioClient::say($lang === 'en-IN' ? 'Thank you. Goodbye.' : 'धन्यवाद, नमस्ते।') . '<Hangup/>';
+        $turn = (int) $request->query('n', 1);
+        $speech = trim((string) $request->input('SpeechResult', ''));
+
+        if ($speech === '' || $turn > 4 || $this->isClosing($speech)) {
+            if ($speech !== '') $this->appendTranscript($call, 'PARENT', $speech);
+            return TwilioClient::twiml($bye);
+        }
+        $this->appendTranscript($call, 'PARENT', $speech);
+
+        $res = $this->agent->handle(['phone' => $call->phone, 'text' => $speech, 'channel' => 'outbound', 'student_id' => $call->student_id]);
+        $this->appendTranscript($call, 'AGENT', $res['reply']);
+
+        $sayLang = ($res['language'] ?? 'hi') === LanguageDetector::EN ? 'en-IN' : 'hi-IN';
+        return TwilioClient::twiml(
+            TwilioClient::say($res['reply'], $sayLang)
+            . TwilioClient::gather($this->respondUrl($call, $turn + 1), $sayLang === 'en-IN' ? 'Anything else?' : 'कुछ और पूछना है?', $sayLang)
+            . $bye
+        );
+    }
+
+    public function voiceStatus(Request $request, LeadCall $call) {
+        $status = match ($request->input('CallStatus')) {
+            'completed' => 'completed', 'busy', 'no-answer' => 'no_answer', 'failed', 'canceled' => 'failed', default => $call->status,
+        };
+        $call->update(['status' => $status, 'duration' => (int) $request->input('CallDuration', 0) ?: $call->duration]);
+        return response('', 204);
+    }
+
+    // ----------------------------------------------------------
+    private function respondUrl(LeadCall $call, int $n): string {
+        URL::forceRootUrl(rtrim(config('app.url'), '/'));
+        try {
+            return URL::signedRoute('lead.webhook.outbound-respond', ['call' => $call->id, 'n' => $n]);
+        } finally {
+            URL::forceRootUrl(null);
+        }
+    }
+
+    private function appendTranscript(LeadCall $call, string $who, string $text): void {
+        $call->update(['transcript' => trim(($call->transcript ? $call->transcript . "\n\n" : '') . $who . ': ' . $text)]);
+    }
+
+    private function isClosing(string $s): bool {
+        $t = mb_strtolower(trim($s));
+        if (str_word_count($t) > 5 && !preg_match('/\p{Devanagari}/u', $t)) return false;
+        return (bool) preg_match('/^(no|nope|nahi|nahin|nahi ji|bas|thanks|thank you|thank you very much|dhanyavaad|shukriya|that is all|nothing|ok bye|bye)\b|^(नहीं|बस|धन्यवाद|शुक्रिया|कुछ नहीं)/u', $t);
+    }
+}
+.
+
+C:\xampp\htdocs\Student-Management-System>(
+echo..  
+ echo ============================================================  
+ echo CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Webhooks\LeadGenWebhookController.php  
+ echo ============================================================  
+ type "C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Webhooks\LeadGenWebhookController.php"  
+ echo.. 
+) 
+.
+============================================================
+CONTROLLER FILE: C:\xampp\htdocs\Student-Management-System\app\Http\Controllers\Webhooks\LeadGenWebhookController.php
+============================================================
+<?php
+namespace App\Http\Controllers\Webhooks;
+
+use App\Http\Controllers\Controller;
+use App\Jobs\ProcessCallReport;
+use App\Jobs\ProcessIncomingWhatsApp;
+use App\Models\Lead;
+use App\Models\LeadMessage;
+use App\Services\LeadGen\Phone;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+
+class LeadGenWebhookController extends Controller
+{
+    // ------------------------------------------------------------ WhatsApp
+
+    /** Meta calls this once when you save the webhook URL in the developer console. */
+    public function whatsappVerify(Request $request)
+    {
+        $mode      = $request->query('hub_mode', $request->query('hub.mode'));
+        $token     = $request->query('hub_verify_token', $request->query('hub.verify_token'));
+        $challenge = $request->query('hub_challenge', $request->query('hub.challenge'));
+
+        $expected = config('leadgen.whatsapp.verify_token');
+
+        if ($mode === 'subscribe' && $expected && hash_equals((string) $expected, (string) $token)) {
+            return response((string) $challenge, 200)->header('Content-Type', 'text/plain');
+        }
+        return response('Forbidden', 403);
+    }
+
+    public function whatsappReceive(Request $request)
+    {
+        $secret = config('leadgen.whatsapp.app_secret');
+        if (!$secret) {
+            Log::error('LeadGen: WHATSAPP_APP_SECRET is not set; rejecting webhook.');
+            return response('App secret not configured', 403);
+        }
+
+        $signature = (string) $request->header('X-Hub-Signature-256', '');
+        $expected  = 'sha256=' . hash_hmac('sha256', $request->getContent(), $secret);
+        if (!hash_equals($expected, $signature)) {
+            return response('Invalid signature', 403);
+        }
+
+        foreach ((array) $request->input('entry', []) as $entry) {
+            foreach ((array) ($entry['changes'] ?? []) as $change) {
+                $value = $change['value'] ?? [];
+
+                // Incoming messages
+                $names = [];
+                foreach ((array) ($value['contacts'] ?? []) as $contact) {
+                    $names[$contact['wa_id'] ?? ''] = $contact['profile']['name'] ?? null;
+                }
+                foreach ((array) ($value['messages'] ?? []) as $msg) {
+                    $id = $msg['id'] ?? null;
+                    if (!$id || LeadMessage::where('provider_id', $id)->exists()) {
+                        continue;
+                    }
+                    $type = $msg['type'] ?? 'text';
+                    ProcessIncomingWhatsApp::dispatch(
+                        (string) ($msg['from'] ?? ''),
+                        $names[$msg['from'] ?? ''] ?? null,
+                        $type,
+                        $type === 'text' ? ($msg['text']['body'] ?? '') : null,
+                        $id
+                    );
+                }
+
+                // Delivery receipts for messages we sent
+                foreach ((array) ($value['statuses'] ?? []) as $status) {
+                    $row = LeadMessage::where('provider_id', $status['id'] ?? '')->first();
+                    if (!$row) {
+                        continue;
+                    }
+                    $new = $status['status'] ?? null; // sent | delivered | read | failed
+                    if ($new) {
+                        $meta = $row->meta ?? [];
+                        if ($new === 'failed') {
+                            $meta['error'] = $status['errors'][0]['title'] ?? 'Delivery failed';
+                        }
+                        $row->update(['status' => $new, 'meta' => $meta ?: null]);
+                    }
+                }
+            }
+        }
+
+        return response('ok', 200);
+    }
+
+    // ------------------------------------------------------------ Voice (Vapi)
+
+    public function voice(Request $request)
+    {
+        $secret = config('leadgen.voice.webhook_secret');
+        if (!$secret) {
+            Log::error('LeadGen: VAPI_WEBHOOK_SECRET is not set; rejecting webhook.');
+            return response('Secret not configured', 403);
+        }
+        if (!hash_equals((string) $secret, (string) $request->header('x-vapi-secret', ''))) {
+            return response('Forbidden', 403);
+        }
+
+        $message = (array) $request->input('message', []);
+        if (($message['type'] ?? '') !== 'end-of-call-report') {
+            return response()->json(['ok' => true]);
+        }
+
+        $callId     = data_get($message, 'call.id');
+        $transcript = data_get($message, 'artifact.transcript') ?? data_get($message, 'transcript');
+        $ended      = data_get($message, 'endedReason');
+        $recording  = data_get($message, 'artifact.recordingUrl') ?? data_get($message, 'recordingUrl');
+
+        $row = $callId ? LeadMessage::where('provider_id', $callId)->first() : null;
+
+        if (!$row) {
+            // Fall back to matching by the dialled number
+            $number = Phone::normalize(data_get($message, 'call.customer.number'));
+            $lead   = $number ? Lead::where('phone', $number)->first() : null;
+            if (!$lead) {
+                return response()->json(['ok' => true]);
+            }
+            $row = $lead->messages()->create([
+                'channel' => 'call', 'direction' => 'out', 'by_ai' => true, 'provider_id' => $callId,
+            ]);
+        }
+
+        $answered = !empty(trim((string) $transcript));
+        $row->update([
+            'body'   => $answered ? (string) $transcript : null,
+            'status' => $answered ? 'completed' : ($ended ?: 'no-answer'),
+            'meta'   => array_filter([
+                'ended_reason' => $ended,
+                'recording'    => $recording,
+                'summary'      => data_get($message, 'analysis.summary') ?? data_get($message, 'summary'),
+            ]),
+        ]);
+
+        if ($answered) {
+            ProcessCallReport::dispatch($row->id);
+        }
+
+        return response()->json(['ok' => true]);
+    }
+}
+.
